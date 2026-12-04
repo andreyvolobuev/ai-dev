@@ -381,7 +381,9 @@ def create_app(container: Container, *, start_scheduler: bool = True) -> FastAPI
     app.state.orchestrator = orchestrator
     app.state.analyst_runner = analyst_runner
     app.state.dev_runners = dev_runners
-    app.include_router(build_sprint_metrics_router(container.session_factory, templates))
+    app.include_router(build_sprint_metrics_router(
+        container.session_factory, templates, container.sprint_metrics_collector,
+    ))
 
     def _status_block() -> dict[str, object]:
         return {

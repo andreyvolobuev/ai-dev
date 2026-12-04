@@ -13,6 +13,8 @@ the team agreed per-developer numbers are visible to everyone.
   outside the sprint, MRs without a task, DoR breaks.
 * ``GET /api/sprint-metrics/self?sprint=...&n=6`` — every developer
   against their own median of the previous ``n`` closed sprints.
+* ``GET|POST /api/sprint-metrics/collect`` — status / run the collector
+  now (also the button on the page, ``POST /sprints/collect``).
 * ``GET /sprints`` — the same table as an HTML page.
 """
 
@@ -22,7 +24,7 @@ import statistics
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -91,8 +93,32 @@ _SELF_METRICS = (
 def build_router(
     factory: async_sessionmaker[AsyncSession],
     templates: Jinja2Templates,
+    collector: Any = None,
 ) -> APIRouter:
     router = APIRouter()
+
+    def _collect_status() -> dict[str, Any]:
+        if collector is None:
+            return {"configured": False}
+        return {"configured": True, **collector.status, "running": collector.is_running}
+
+    @router.get("/api/sprint-metrics/collect")
+    async def collect_status() -> dict[str, Any]:
+        return _collect_status()
+
+    @router.post("/api/sprint-metrics/collect")
+    async def collect_now() -> dict[str, Any]:
+        """Run the collector now instead of waiting for the hourly tick."""
+        if collector is None:
+            raise HTTPException(status_code=503, detail="sprint metrics collector is not configured")
+        started = collector.start_now()
+        return {"started": started, **_collect_status()}
+
+    @router.post("/sprints/collect")
+    async def collect_now_form() -> RedirectResponse:
+        if collector is not None:
+            collector.start_now()
+        return RedirectResponse("/sprints", status_code=303)
 
     @router.get("/api/sprint-metrics/sprints")
     async def sprints() -> list[dict[str, Any]]:
@@ -195,6 +221,7 @@ def build_router(
                 "sprints": list(reversed(all_rows)),
                 "current": current,
                 "developers": (current.developers_json if current else []),
+                "collect": _collect_status(),
             },
         )
 

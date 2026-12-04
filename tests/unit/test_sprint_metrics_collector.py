@@ -102,3 +102,27 @@ async def test_self_compare(session_factory) -> None:
     assert {r["assignee"] for r in one} == {"alice"} and len(one) == 2
     team = http.get("/api/sprint-metrics", params={"sprint": "all", "assignee": "*"}).json()
     assert {r["assignee"] for r in team} == {"*"}
+
+
+async def test_collect_now_button(session_factory) -> None:
+    import asyncio
+    collector = SprintMetricsCollector(
+        client=FakeClient(), session_factory=session_factory,
+        board_id=803, name_regex=r"^\d{2} Q\d S\d+ \(",
+    )
+    assert collector.start_now() is True
+    assert collector.start_now() is False  # already running
+    await collector._background
+    assert collector.status["result"] == {"team_sprints": 3, "computed": 2}
+    assert collector.status["running"] is False and collector.status["error"] is None
+    await asyncio.sleep(0)
+
+    app = FastAPI()
+    app.include_router(web_sm.build_router(
+        session_factory, Jinja2Templates(directory=str(web_sm.__file__).rsplit("/", 1)[0] + "/templates"),
+        collector,
+    ))
+    http = TestClient(app)
+    assert http.get("/api/sprint-metrics/collect").json()["configured"] is True
+    page = http.get("/sprints")
+    assert "Собрать сейчас" in page.text and "пересчитано спринтов: 2" in page.text

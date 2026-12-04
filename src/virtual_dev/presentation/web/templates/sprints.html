@@ -2,6 +2,18 @@
 {% block title %}Спринты — Virtual Dev{% endblock %}
 {% block content %}
 <h1>Метрики спринта</h1>
+{% if collect.configured %}
+<form method="post" action="/sprints/collect" style="margin-bottom:1rem">
+    <button type="submit" {% if collect.running %}disabled{% endif %}>
+        {% if collect.running %}Собираю…{% else %}Собрать сейчас{% endif %}
+    </button>
+    <span style="color:#888;margin-left:0.75rem">
+        {% if collect.running %}идёт сбор с {{ collect.started_at[11:16] }} UTC, обновите страницу через минуту
+        {% elif collect.finished_at %}последний сбор {{ collect.finished_at[11:16] }} UTC{% if collect.error %} — <span style="color:#c62828">ошибка: {{ collect.error }}</span>{% elif collect.result %}, пересчитано спринтов: {{ collect.result.computed }}{% endif %}
+        {% else %}сбор раз в час{% endif %}
+    </span>
+</form>
+{% endif %}
 <form method="get" action="/sprints">
     <select name="sprint" onchange="this.form.submit()">
         {% for s in sprints %}

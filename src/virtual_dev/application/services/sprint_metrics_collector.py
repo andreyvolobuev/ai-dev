@@ -76,8 +76,51 @@ class SprintMetricsCollector:
         self._own_groups = own_groups
         self._jira_url = jira_url
         self._today = today
+        # One run at a time: the hourly poller and the "collect now" button
+        # must not compute the same sprint twice in parallel.
+        self._lock = asyncio.Lock()
+        self._background: asyncio.Task[None] | None = None
+        self.status: dict[str, Any] = {
+            "running": False, "started_at": None, "finished_at": None,
+            "result": None, "error": None,
+        }
+
+    @property
+    def is_running(self) -> bool:
+        pending = self._background is not None and not self._background.done()
+        return self._lock.locked() or pending
+
+    def start_now(self) -> bool:
+        """Kick off a run in the background (the UI button). False if one is running."""
+        if self.is_running:
+            return False
+
+        async def _run() -> None:
+            try:
+                await self.tick()
+            except Exception:
+                logger.exception("sprint metrics: manual run failed")
+
+        self._background = asyncio.create_task(_run(), name="sprint-metrics-manual")
+        return True
 
     async def tick(self) -> dict[str, int]:
+        async with self._lock:
+            self.status.update(
+                running=True, started_at=datetime.now(UTC).isoformat(), error=None,
+            )
+            try:
+                result = await self._tick()
+            except Exception as exc:
+                self.status.update(error=f"{type(exc).__name__}: {exc}")
+                raise
+            else:
+                self.status.update(result=result)
+                return result
+            finally:
+                self.status.update(running=False, finished_at=datetime.now(UTC).isoformat())
+
+    async def _tick(self) -> dict[str, int]:
         raw = await asyncio.to_thread(self._client.board_sprints, self._board_id)
         team_raw = [s for s in raw if self._name_re.search(str(s.get("name") or ""))]
         team = {int(s["id"]): to_sprint_ref(s) for s in team_raw}
