@@ -1,0 +1,129 @@
+"""Time, code, availability and process signals on top of plan/fact."""
+
+from __future__ import annotations
+
+from datetime import UTC, date, datetime
+
+from virtual_dev.application.services.sprint_metrics import (
+    TEAM_LOGIN,
+    IssueDetail,
+    MergeRequestInfo,
+    SprintRef,
+    Worklog,
+    compute_sprint_metrics,
+)
+from virtual_dev.application.services.sprint_metrics_extra import enrich, work_days
+
+S = SprintRef(id=4, name="26 Q4 S4 (16.11 - 29.11)", state="closed", start=datetime(2026, 11, 16, tzinfo=UTC))
+WINDOW = (date(2026, 11, 16), date(2026, 11, 29))
+
+
+def _stat(v):
+    return {"statFieldValue": {} if v is None else {"value": v}}
+
+
+def _e(key, who, sp):
+    return {"key": key, "assignee": who, "assigneeName": who.title(), "summary": key,
+            "estimateStatistic": _stat(sp), "currentEstimateStatistic": _stat(sp)}
+
+
+REPORT = {
+    "completedIssues": [_e("DM-1", "alice", 1), _e("DM-2", "alice", 2)],
+    "issuesNotCompletedInCurrentSprint": [_e("DM-3", "bob", 7)],
+    "puntedIssues": [],
+    "issueKeysAddedDuringSprint": {"DM-2": True},
+}
+
+
+def _d(key, who, **kw):
+    base = dict(key=key, labels=("dmp-sup",), sprint_ids=(4,), project="DM", assignee=who,
+                assignee_name=who.title(), epic="DM-100", components=("Krus",), priority="Major")
+    base.update(kw)
+    return IssueDetail(**base)
+
+
+DETAILS = {
+    "DM-1": _d("DM-1", "alice",
+               worklogs=(Worklog("2026-11-17", 4, "lead"), Worklog("2026-11-18", 6, "lead")),
+               in_progress_at=datetime(2026, 11, 16, tzinfo=UTC),
+               resolved=datetime(2026, 11, 20, tzinfo=UTC), returns=1),
+    "DM-2": _d("DM-2", "alice", priority="Critical", worklogs=(Worklog("2026-11-19", 3, "lead"),)),
+    "DM-3": _d("DM-3", "bob", labels=(), epic="", worklogs=(Worklog("2026-11-20", 5, "lead"),)),
+}
+PERIOD = {
+    "DM-9": _d("DM-9", "bob", sprint_ids=(), worklogs=(Worklog("2026-11-21", 2, "lead"), Worklog("2026-10-01", 9, "lead"))),
+    "WML-5": _d("WML-5", "alice", project="WML", worklogs=(Worklog("2026-11-25", 1.5, "lead"),)),
+}
+MRS = [
+    MergeRequestInfo("alice", "sd-data-mining/rainbow", 1, "DM-1 fix", "DM-1", "", "2026-11-17T10:00:00Z", "merged", "u1"),
+    MergeRequestInfo("alice", "sd-data-mining/rainbow", 2, "DM-2 add", "b", "", "2026-11-18T10:00:00Z", "merged", "u2"),
+    MergeRequestInfo("bob", "sd-data-mining/rainbow", 3, "quick fix", "hotfix", "", "2026-11-19T10:00:00Z", "merged", "u3"),
+    MergeRequestInfo("bob", "io/kafka", 4, "DM-9 topic", "x", "", "2026-11-20T10:00:00Z", "opened", "u4"),
+    MergeRequestInfo("bob", "sd-data-mining/rainbow", 5, "old", "x", "", "2026-11-01T10:00:00Z", "merged", "u5"),
+]
+
+
+def _run(absences=None):
+    m = compute_sprint_metrics(S, REPORT, DETAILS, {4: S})
+    items = enrich(
+        m, window=WINDOW, details=DETAILS, period_issues=PERIOD, merge_requests=MRS,
+        absences=absences, team=["alice", "bob"], own_groups=("sd-data-mining", "sd-bots"),
+        jira_url="https://jira",
+    )
+    return {d.assignee: d for d in m.developers}, items
+
+
+def test_work_days_skip_weekends() -> None:
+    assert len(work_days(*WINDOW)) == 10
+
+
+def test_time_split_by_assignee_not_author() -> None:
+    devs, _ = _run()
+    alice, bob = devs["alice"], devs["bob"]
+    assert (alice.logged_plan_h, alice.logged_added_h, alice.logged_other_h) == (10, 3, 1.5)
+    assert (bob.logged_plan_h, bob.logged_out_h) == (5, 2)  # October worklog ignored
+    assert alice.unplanned_pct == round(100 * 4.5 / 14.5, 1)
+    assert devs[TEAM_LOGIN].logged_hours == 21.5
+
+
+def test_availability_and_visibility() -> None:
+    devs, _ = _run(absences={"alice": {date(2026, 11, 17), date(2026, 11, 22)}})
+    alice = devs["alice"]
+    assert (alice.work_days, alice.absent_days, alice.avail_hours) == (10, 1, 54)  # Sunday not counted
+    assert alice.visible_pct == round(100 * 14.5 / 54, 1)
+    assert devs["bob"].avail_hours == 60 and devs[TEAM_LOGIN].avail_hours == 114
+    assert alice.absences_known
+
+
+def test_overrun_cycle_returns() -> None:
+    alice = _run()[0]["alice"]
+    # DM-1: 10h on 1 SP (6h) -> overrun; DM-2: 3h on 2 SP (12h)
+    assert alice.done_logged_h == 13 and alice.done_estimate_h == 18
+    assert alice.overrun_count == 1 and alice.overrun_pct == round(100 * 13 / 18, 1)
+    assert alice.cycle_days_median == 4.0 and alice.returns_count == 1
+
+
+def test_merge_requests_classified() -> None:
+    devs, _ = _run()
+    alice, bob = devs["alice"], devs["bob"]
+    assert (alice.mr_count, alice.mr_plan, alice.mr_added) == (2, 1, 1)
+    assert (bob.mr_count, bob.mr_no_task, bob.mr_not_in_sprint, bob.mr_foreign_repo) == (2, 1, 1, 1)
+
+
+def test_findings_list() -> None:
+    _, items = _run()
+    kinds = sorted((i.assignee, i.kind, i.key) for i in items)
+    assert ("bob", "mr_no_task", "!3") in kinds
+    assert ("bob", "mr_not_in_sprint", "DM-9") in kinds
+    assert ("bob", "worklog_out_of_sprint", "DM-9") in kinds
+    assert ("alice", "worklog_other_project", "WML-5") in kinds
+    assert ("bob", "dor", "DM-3") in kinds
+    dor = next(i for i in items if i.kind == "dor")
+    assert "7 SP" in dor.detail and "dmp" in dor.detail and "эпика" in dor.detail
+    # DM-2 was added but is Critical: justified, so not a finding.
+    assert not any(i.kind == "added_unjustified" for i in items)
+
+
+def test_balance_pct() -> None:
+    team = _run()[0][TEAM_LOGIN]
+    assert team.sup_pct == round(100 * 3 / 10, 1)

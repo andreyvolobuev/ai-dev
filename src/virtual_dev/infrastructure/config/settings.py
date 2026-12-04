@@ -194,3 +194,15 @@ class Settings(BaseSettings):
     # helper sprints (Challenge tasks, etc.) are ignored.
     sprint_metrics_name_regex: str = r"^\d{2} Q\d S\d+ \("
     sprint_metrics_poll_interval_seconds: int = 3600
+    # Team members whose time, MRs and availability are measured (Jira
+    # logins == GitLab usernames). Explicit list: the Jira group is wrong.
+    sprint_metrics_team: str = (
+        "an.volobuev,g.golovin,k.mikhaylets,d.kozhevnikov,g.kostyuk,k.klimovskikh,"
+        "k.merkulova,d.gorbunov,m.stepanov,e.yakovlev,a.gulvanyuk,a.kuchin,d.boyarshin"
+    )
+    # Team's own GitLab groups; MRs elsewhere count as "foreign repo".
+    sprint_metrics_gitlab_groups: str = "sd-data-mining,sd-bots"
+    # Vacations / sick leave. Planeta has no service tokens: a lead's
+    # session cookie. Empty = availability unknown.
+    planeta_url: str = "https://planeta.2gis.ru"
+    planeta_cookie: str = ""

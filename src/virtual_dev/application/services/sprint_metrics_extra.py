@@ -1,0 +1,266 @@
+"""Second pass over a sprint: time, code, availability, process.
+
+``compute_sprint_metrics`` answers "what was planned and what got done".
+This module adds "where did the time go":
+
+* **Time** — hours logged on the daily (the lead types them in for
+  everyone, so a worklog's author is NOT the person who worked; we
+  attribute hours to the issue's assignee). Split into plan / added mid-
+  sprint / DM-BOTS issue outside the sprint / another team's project.
+* **Visibility** — logged hours vs available hours (working days minus
+  vacation and sick leave, 6 ideal hours a day). The gap is work nobody
+  can see: favours done in private messages, untracked requests.
+* **Estimate overrun** — on done issues, logged hours vs SP x 6. The
+  team estimates together, so this shows who regularly goes over the
+  shared estimate, not who estimates badly.
+* **Code** — merge requests opened in the sprint, classified by the
+  Jira key they mention: planned task, added task, task outside the
+  sprint, no task at all, another team's repository.
+* **Process** — cycle time, returns from review/testing, tasks added
+  without Blocker/Critical, tasks in the sprint that break DoR, actual
+  50/30/20 balance.
+
+Every finding that needs a conversation also becomes an
+:class:`UnplannedItem` — the list the lead goes through with people.
+"""
+
+from __future__ import annotations
+
+import re
+import statistics
+from dataclasses import dataclass
+from datetime import date, timedelta
+
+from virtual_dev.application.services.sprint_metrics import (
+    TEAM_LOGIN,
+    UNASSIGNED_LOGIN,
+    DevMetrics,
+    IssueDetail,
+    IssueOutcome,
+    MergeRequestInfo,
+    SprintMetrics,
+)
+
+_KEY_RE = re.compile(r"\b([A-Z][A-Z0-9]+-\d+)\b")
+_OWN_PROJECTS = ("DM", "BOTS")
+_URGENT = ("Blocker", "Critical")
+_KIND_LABELS = ("dmp-bus", "dmp-tech", "dmp-sup")
+MAX_SP = 6.0
+
+
+@dataclass
+class UnplannedItem:
+    assignee: str
+    assignee_name: str
+    kind: str
+    key: str
+    title: str
+    hours: float | None
+    url: str
+    detail: str = ""
+
+
+def work_days(start: date, end: date) -> list[date]:
+    return [
+        start + timedelta(days=i)
+        for i in range((end - start).days + 1)
+        if (start + timedelta(days=i)).weekday() < 5
+    ]
+
+
+def enrich(
+    metrics: SprintMetrics,
+    *,
+    window: tuple[date, date],
+    details: dict[str, IssueDetail],
+    period_issues: dict[str, IssueDetail],
+    merge_requests: list[MergeRequestInfo],
+    absences: dict[str, set[date]] | None,
+    team: list[str],
+    own_groups: tuple[str, ...],
+    jira_url: str,
+    hours_per_day: float = 6.0,
+    hours_per_sp: float = 6.0,
+) -> list[UnplannedItem]:
+    start, end = window
+    by_dev: dict[str, DevMetrics] = {d.assignee: d for d in metrics.developers}
+    team_row = by_dev[TEAM_LOGIN]
+    names = {d.assignee: d.assignee_name for d in metrics.developers}
+    for detail in {**period_issues, **details}.values():
+        if detail.assignee and detail.assignee_name:
+            names.setdefault(detail.assignee, detail.assignee_name)
+    outcome = {i.key: i for i in metrics.issues}
+    items: list[UnplannedItem] = []
+    browse = jira_url.rstrip("/") + "/browse/"
+
+    def row(login: str) -> DevMetrics:
+        login = login or UNASSIGNED_LOGIN
+        if login not in by_dev:
+            dev = DevMetrics(
+                metrics.sprint.id, metrics.sprint.name, metrics.sprint.state,
+                login, names.get(login, login),
+            )
+            by_dev[login] = dev
+            metrics.developers.insert(len(metrics.developers) - 1, dev)
+        return by_dev[login]
+
+    def both(login: str) -> tuple[DevMetrics, DevMetrics]:
+        return row(login), team_row
+
+    # -- availability ---------------------------------------------------
+    days = work_days(start, end)
+    for login in team:
+        dev = row(login)
+        absent = {d for d in (absences or {}).get(login, set()) if d in days}
+        dev.work_days = len(days)
+        dev.absent_days = len(absent)
+        dev.absences_known = absences is not None
+        dev.avail_hours = (len(days) - len(absent)) * hours_per_day
+        team_row.work_days = len(days)
+        team_row.absent_days += len(absent)
+        team_row.avail_hours = (team_row.avail_hours or 0.0) + dev.avail_hours
+        team_row.absences_known = absences is not None
+
+    # -- time -------------------------------------------------------------
+    all_issues = {**period_issues, **details}
+    out_of_sprint_h: dict[tuple[str, str], float] = {}
+    for key, detail in all_issues.items():
+        hours = sum(
+            w.hours for w in detail.worklogs
+            if start.isoformat() <= w.day <= end.isoformat()
+        )
+        if hours <= 0:
+            continue
+        issue = outcome.get(key)
+        login = (issue.assignee if issue else detail.assignee) or UNASSIGNED_LOGIN
+        if issue is not None:
+            field = "logged_plan_h" if issue.planned else "logged_added_h"
+        elif detail.project in _OWN_PROJECTS:
+            field = "logged_out_h"
+        else:
+            field = "logged_other_h"
+        for dev in both(login):
+            setattr(dev, field, getattr(dev, field) + hours)
+            dev.logged_hours += hours
+        if field in ("logged_out_h", "logged_other_h"):
+            out_of_sprint_h[(login, key)] = out_of_sprint_h.get((login, key), 0.0) + hours
+            items.append(UnplannedItem(
+                assignee=login, assignee_name=names.get(login, login),
+                kind="worklog_out_of_sprint" if field == "logged_out_h" else "worklog_other_project",
+                key=key, title=detail.summary, hours=round(hours, 2), url=browse + key,
+                detail=detail.status,
+            ))
+
+    # -- estimate overrun, cycle time, returns, process -------------------
+    cycles: dict[str, list[float]] = {}
+    for issue in metrics.issues:
+        detail = details.get(issue.key)
+        if detail is None:
+            continue
+        login = issue.assignee
+        if issue.outcome == "done":
+            sp = issue.sp_current or issue.sp_initial or 0.0
+            if sp > 0:
+                logged = sum(w.hours for w in detail.worklogs)
+                estimate = sp * hours_per_sp
+                for dev in both(login):
+                    dev.done_logged_h += logged
+                    dev.done_estimate_h += estimate
+                    if logged > 1.5 * estimate:
+                        dev.overrun_count += 1
+            if detail.in_progress_at and detail.resolved and detail.resolved >= detail.in_progress_at:
+                days_ = (detail.resolved - detail.in_progress_at).total_seconds() / 86400
+                cycles.setdefault(login, []).append(days_)
+                cycles.setdefault(TEAM_LOGIN, []).append(days_)
+        for dev in both(login):
+            dev.returns_count += detail.returns
+
+        if not issue.planned and issue.outcome != "removed" and detail.priority not in _URGENT:
+            for dev in both(login):
+                dev.added_unjustified += 1
+            items.append(UnplannedItem(
+                assignee=login, assignee_name=issue.assignee_name,
+                kind="added_unjustified", key=issue.key, title=issue.summary,
+                hours=None, url=browse + issue.key,
+                detail=f"приоритет {detail.priority or '-'}, {issue.kind}",
+            ))
+
+        reasons = _dor_problems(detail, issue)
+        if reasons and issue.outcome != "removed":
+            for dev in both(login):
+                dev.dor_violations += 1
+            items.append(UnplannedItem(
+                assignee=login, assignee_name=issue.assignee_name,
+                kind="dor", key=issue.key, title=issue.summary, hours=None,
+                url=browse + issue.key, detail=", ".join(reasons),
+            ))
+    for login, values in cycles.items():
+        if login in by_dev and values:
+            by_dev[login].cycle_days_median = round(statistics.median(values), 1)
+
+    # -- code -----------------------------------------------------------
+    for mr in merge_requests:
+        if not (start.isoformat() <= mr.created_at[:10] <= end.isoformat()):
+            continue
+        keys = sorted(set(_KEY_RE.findall(f"{mr.title} {mr.source_branch} {mr.description}")))
+        own = [k for k in keys if k.split("-")[0] in _OWN_PROJECTS]
+        in_sprint = [outcome[k] for k in own if k in outcome]
+        if any(i.planned for i in in_sprint):
+            field, kind = "mr_plan", None
+        elif in_sprint:
+            field, kind = "mr_added", None
+        elif own:
+            field, kind = "mr_not_in_sprint", "mr_not_in_sprint"
+        else:
+            field, kind = "mr_no_task", "mr_no_task"
+        foreign_repo = mr.repo.split("/")[0] not in own_groups
+        for dev in both(mr.author):
+            dev.mr_count += 1
+            setattr(dev, field, getattr(dev, field) + 1)
+            if foreign_repo:
+                dev.mr_foreign_repo += 1
+        if kind or foreign_repo:
+            items.append(UnplannedItem(
+                assignee=mr.author, assignee_name=names.get(mr.author, mr.author),
+                kind=kind or "mr_foreign_repo", key=", ".join(keys) or f"!{mr.iid}",
+                title=mr.title, hours=None, url=mr.url,
+                detail=mr.repo + (" (чужой репозиторий)" if foreign_repo and kind else ""),
+            ))
+
+    # -- ratios ---------------------------------------------------------
+    for dev in metrics.developers:
+        total_kind = dev.bus_sp + dev.tech_sp + dev.sup_sp + dev.other_sp
+        if total_kind > 0:
+            dev.bus_pct = round(100 * dev.bus_sp / total_kind, 1)
+            dev.tech_pct = round(100 * dev.tech_sp / total_kind, 1)
+            dev.sup_pct = round(100 * dev.sup_sp / total_kind, 1)
+        if dev.avail_hours:
+            dev.visible_pct = round(100 * dev.logged_hours / dev.avail_hours, 1)
+        if dev.logged_hours > 0:
+            unplanned = dev.logged_added_h + dev.logged_out_h + dev.logged_other_h
+            dev.unplanned_pct = round(100 * unplanned / dev.logged_hours, 1)
+        if dev.done_estimate_h > 0:
+            dev.overrun_pct = round(100 * dev.done_logged_h / dev.done_estimate_h, 1)
+        for name in ("logged_hours", "logged_plan_h", "logged_added_h", "logged_out_h",
+                     "logged_other_h", "done_logged_h", "done_estimate_h", "avail_hours"):
+            value = getattr(dev, name)
+            if isinstance(value, float):
+                setattr(dev, name, round(value, 2))
+
+    items.sort(key=lambda i: (i.assignee_name, i.kind, i.key))
+    return items
+
+
+def _dor_problems(detail: IssueDetail, issue: IssueOutcome) -> list[str]:
+    problems: list[str] = []
+    sp = issue.sp_initial if issue.sp_initial is not None else detail.story_points
+    if sp is not None and sp > MAX_SP:
+        problems.append(f"оценка {sp:g} SP больше {MAX_SP:g}")
+    kinds = [lb for lb in detail.labels if lb in _KIND_LABELS]
+    if len(kinds) != 1:
+        problems.append("нет лейбла dmp-*" if not kinds else "несколько лейблов dmp-*")
+    if detail.issuetype != "Epic" and not detail.epic and detail.project == "DM":
+        problems.append("нет эпика")
+    if not detail.components and detail.project == "DM":
+        problems.append("нет компонента")
+    return problems

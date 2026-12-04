@@ -1,8 +1,9 @@
 """Read-only Jira client for sprint metrics.
 
 Kept separate from :class:`JiraTaskTracker` on purpose: that adapter is
-the bot's work queue, this one only reads board sprints and sprint
-reports (a Jira Software endpoint the atlassian SDK does not wrap).
+the bot's work queue, this one only reads board sprints, sprint reports
+(a Jira Software endpoint the atlassian SDK does not wrap), issue
+history and worklogs.
 """
 
 from __future__ import annotations
@@ -17,10 +18,12 @@ from virtual_dev.adapters.task_tracker.jira import (
     _install_retry_adapter,
     _parse_jira_datetime,
 )
-from virtual_dev.application.services.sprint_metrics import IssueDetail, SprintRef
+from virtual_dev.application.services.sprint_metrics import IssueDetail, SprintRef, Worklog
 
 _SPRINT_ID_RE = re.compile(r"[\[,]id=(\d+)[,\]]")
 _TIMEOUT = 60
+_IN_PROGRESS = "In Progress"
+_RETURN_FROM = {"In Review", "Testing"}
 
 
 class JiraSprintReportClient:
@@ -40,7 +43,7 @@ class JiraSprintReportClient:
             _install_retry_adapter(session)
         session.headers.setdefault("Accept", "application/json")
         self._session = session
-        self._sprint_field: str | None = None
+        self._fields: dict[str, str] | None = None
 
     # -- low level ---------------------------------------------------
     def _get(self, path: str, params: dict[str, Any] | None = None) -> Any:
@@ -71,41 +74,116 @@ class JiraSprintReportClient:
         return data.get("contents") or {}
 
     # -- issues ------------------------------------------------------
-    def _sprint_field_id(self) -> str:
-        if self._sprint_field is None:
+    def _field_ids(self) -> dict[str, str]:
+        if self._fields is None:
             fields = self._get("/rest/api/2/field")
+            ids: dict[str, str] = {}
             for f in fields:
-                schema = f.get("schema") or {}
-                if schema.get("custom") == "com.pyxis.greenhopper.jira:gh-sprint":
-                    self._sprint_field = f["id"]
-                    break
-            else:
-                self._sprint_field = next(
-                    (f["id"] for f in fields if f.get("name") == "Sprint"), "customfield_sprint",
-                )
-        return self._sprint_field
+                custom = (f.get("schema") or {}).get("custom") or ""
+                if custom == "com.pyxis.greenhopper.jira:gh-sprint":
+                    ids["sprint"] = f["id"]
+                elif custom == "com.pyxis.greenhopper.jira:gh-epic-link":
+                    ids["epic"] = f["id"]
+                elif f.get("name") == "Story Points" and "sp" not in ids:
+                    ids["sp"] = f["id"]
+            ids.setdefault("sprint", "customfield_12142")
+            ids.setdefault("epic", "customfield_12143")
+            ids.setdefault("sp", "customfield_10080")
+            self._fields = ids
+        return self._fields
+
+    def _search(self, jql: str, *, limit: int = 100, start: int = 0) -> dict[str, Any]:
+        f = self._field_ids()
+        return self._get("/rest/api/2/search", {
+            "jql": jql,
+            "fields": ",".join([
+                "labels", "summary", "status", "project", "assignee", "priority",
+                "issuetype", "components", "resolutiondate", "worklog",
+                f["sprint"], f["epic"], f["sp"],
+            ]),
+            "expand": "changelog",
+            "maxResults": limit,
+            "startAt": start,
+            "validateQuery": "false",
+        })
 
     def issue_details(self, keys: list[str]) -> dict[str, IssueDetail]:
-        sprint_field = self._sprint_field_id()
         out: dict[str, IssueDetail] = {}
-        for i in range(0, len(keys), 100):
-            chunk = keys[i:i + 100]
-            data = self._get("/rest/api/2/search", {
-                "jql": f"key in ({','.join(chunk)})",
-                "fields": f"labels,summary,status,{sprint_field}",
-                "maxResults": len(chunk),
-                "validateQuery": "false",
-            })
+        for i in range(0, len(keys), 50):
+            chunk = keys[i:i + 50]
+            data = self._search(f"key in ({','.join(chunk)})", limit=len(chunk))
             for issue in data.get("issues") or []:
-                f = issue.get("fields") or {}
-                out[issue["key"]] = IssueDetail(
-                    key=issue["key"],
-                    labels=tuple(f.get("labels") or ()),
-                    sprint_ids=tuple(_sprint_ids(f.get(sprint_field))),
-                    summary=f.get("summary") or "",
-                    status=((f.get("status") or {}).get("name") or ""),
-                )
+                out[issue["key"]] = self._to_detail(issue)
         return out
+
+    def issues_with_worklogs(self, start: str, end: str, logins: list[str]) -> dict[str, IssueDetail]:
+        """Every issue the team logged time on between two dates (inclusive)."""
+        who = ",".join(f'"{x}"' for x in logins)
+        jql = (
+            f'worklogDate >= "{start}" AND worklogDate <= "{end}" '
+            f"AND (project in (DM, BOTS) OR assignee in ({who}))"
+        )
+        out: dict[str, IssueDetail] = {}
+        offset = 0
+        while True:
+            data = self._search(jql, limit=50, start=offset)
+            issues = data.get("issues") or []
+            for issue in issues:
+                out[issue["key"]] = self._to_detail(issue)
+            offset += len(issues)
+            if not issues or offset >= int(data.get("total") or 0):
+                return out
+
+    def _worklogs(self, key: str, field: dict[str, Any] | None) -> tuple[Worklog, ...]:
+        field = field or {}
+        items = field.get("worklogs") or []
+        if int(field.get("total") or 0) > len(items):
+            items = self._get(f"/rest/api/2/issue/{key}/worklog").get("worklogs") or []
+        return tuple(
+            Worklog(
+                day=str(w.get("started") or "")[:10],
+                hours=round(float(w.get("timeSpentSeconds") or 0) / 3600, 2),
+                author=str((w.get("author") or {}).get("name") or ""),
+            )
+            for w in items
+        )
+
+    def _to_detail(self, issue: dict[str, Any]) -> IssueDetail:
+        f = issue.get("fields") or {}
+        ids = self._field_ids()
+        in_progress_at: datetime | None = None
+        returns = 0
+        histories = ((issue.get("changelog") or {}).get("histories")) or []
+        for h in sorted(histories, key=lambda x: x.get("created") or ""):
+            for item in h.get("items") or []:
+                if item.get("field") != "status":
+                    continue
+                if item.get("toString") == _IN_PROGRESS:
+                    if in_progress_at is None:
+                        in_progress_at = _parse_jira_datetime(h.get("created"))
+                    if item.get("fromString") in _RETURN_FROM:
+                        returns += 1
+        assignee = f.get("assignee") or {}
+        sp = f.get(ids["sp"])
+        return IssueDetail(
+            key=issue["key"],
+            labels=tuple(f.get("labels") or ()),
+            sprint_ids=tuple(_sprint_ids(f.get(ids["sprint"]))),
+            summary=f.get("summary") or "",
+            status=((f.get("status") or {}).get("name") or ""),
+            project=((f.get("project") or {}).get("key") or issue["key"].split("-")[0]),
+            assignee=str(assignee.get("name") or ""),
+            assignee_name=str(assignee.get("displayName") or ""),
+            priority=((f.get("priority") or {}).get("name") or ""),
+            issuetype=((f.get("issuetype") or {}).get("name") or ""),
+            components=tuple(c.get("name") or "" for c in f.get("components") or ()),
+            epic=str(f.get(ids["epic"]) or ""),
+            story_points=float(sp) if isinstance(sp, (int, float)) else None,
+            resolved=_parse_jira_datetime(f.get("resolutiondate")),
+            in_progress_at=in_progress_at,
+            returns=returns,
+            worklogs=self._worklogs(issue["key"], f.get("worklog")),
+        )
 
 
 def _sprint_ids(raw: Any) -> list[int]:

@@ -80,3 +80,25 @@ async def test_api_rows(session_factory) -> None:
 
     page = http.get("/sprints")
     assert page.status_code == 200 and "26 Q4 S5" in page.text
+
+
+async def test_self_compare(session_factory) -> None:
+    collector = SprintMetricsCollector(
+        client=FakeClient(), session_factory=session_factory,
+        board_id=803, name_regex=r"^\d{2} Q\d S\d+ \(",
+    )
+    await collector.tick()
+    app = FastAPI()
+    app.include_router(web_sm.build_router(
+        session_factory, Jinja2Templates(directory=str(web_sm.__file__).rsplit("/", 1)[0] + "/templates"),
+    ))
+    http = TestClient(app)
+    rows = {r["assignee"]: r for r in http.get("/api/sprint-metrics/self").json()}
+    alice = rows["alice"]
+    assert alice["sprints_in_history"] == 1
+    assert alice["done_sp"] == 2 and alice["done_sp_median"] == 2 and alice["done_sp_delta"] == 0
+    assert http.get("/api/sprint-metrics/unplanned", params={"kind": "-dor"}).status_code == 200
+    one = http.get("/api/sprint-metrics", params={"sprint": "all", "assignee": "alice"}).json()
+    assert {r["assignee"] for r in one} == {"alice"} and len(one) == 2
+    team = http.get("/api/sprint-metrics", params={"sprint": "all", "assignee": "*"}).json()
+    assert {r["assignee"] for r in team} == {"*"}

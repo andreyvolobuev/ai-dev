@@ -25,6 +25,8 @@ from virtual_dev.adapters.mr_history import LocalMrHistory
 from virtual_dev.adapters.secrets import EnvSecrets
 from virtual_dev.adapters.task_tracker import JiraTaskTracker
 from virtual_dev.adapters.task_tracker.jira_sprint_reports import JiraSprintReportClient
+from virtual_dev.adapters.task_tracker.planeta import PlanetaClient
+from virtual_dev.adapters.vcs.gitlab_activity import GitlabActivityClient
 from virtual_dev.application.services.sprint_metrics_collector import SprintMetricsCollector
 from virtual_dev.adapters.vcs import GitIdentity, GitLabVcs
 from virtual_dev.application.agents.dev import DevAgent
@@ -497,11 +499,26 @@ def _build_sprint_metrics_collector(
 ) -> SprintMetricsCollector | None:
     if not (settings.jira_url and settings.jira_token and settings.sprint_metrics_board_id):
         return None
+    gitlab = (
+        GitlabActivityClient(url=settings.gitlab_url, token=settings.gitlab_token)
+        if settings.gitlab_url and settings.gitlab_token else None
+    )
+    planeta = (
+        PlanetaClient(url=settings.planeta_url, cookie=settings.planeta_cookie)
+        if settings.planeta_cookie else None
+    )
     return SprintMetricsCollector(
         client=JiraSprintReportClient(url=settings.jira_url, token=settings.jira_token),
         session_factory=session_factory,
         board_id=settings.sprint_metrics_board_id,
         name_regex=settings.sprint_metrics_name_regex,
+        team=[x.strip() for x in settings.sprint_metrics_team.split(",") if x.strip()],
+        gitlab=gitlab,
+        planeta=planeta,
+        own_groups=tuple(
+            x.strip() for x in settings.sprint_metrics_gitlab_groups.split(",") if x.strip()
+        ),
+        jira_url=settings.jira_url,
     )
 
 

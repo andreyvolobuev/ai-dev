@@ -51,6 +51,26 @@ class SprintRef:
 
 
 @dataclass(frozen=True)
+class MergeRequestInfo:
+    author: str
+    repo: str  # full path, e.g. sd-data-mining/rainbow
+    iid: int
+    title: str
+    source_branch: str
+    description: str
+    created_at: str  # ISO
+    state: str
+    url: str
+
+
+@dataclass(frozen=True)
+class Worklog:
+    day: str  # YYYY-MM-DD, local date the work was done
+    hours: float
+    author: str = ""  # who typed it in; NOT who did the work (logged on the daily)
+
+
+@dataclass(frozen=True)
 class IssueDetail:
     key: str
     labels: tuple[str, ...] = ()
@@ -58,6 +78,20 @@ class IssueDetail:
     sprint_ids: tuple[int, ...] = ()
     summary: str = ""
     status: str = ""
+    project: str = ""
+    assignee: str = ""
+    assignee_name: str = ""
+    priority: str = ""
+    issuetype: str = ""
+    components: tuple[str, ...] = ()
+    epic: str = ""
+    story_points: float | None = None
+    resolved: datetime | None = None
+    # First move into "In Progress" (changelog) — start of the cycle.
+    in_progress_at: datetime | None = None
+    # Times the issue went back from review/testing to In Progress.
+    returns: int = 0
+    worklogs: tuple[Worklog, ...] = ()
 
 
 @dataclass
@@ -123,6 +157,45 @@ class DevMetrics:
     done_without_estimate: int = 0
     estimate_change_sp: float = 0.0
     chronic_count: int = 0  # issues that have been in 3+ team sprints
+
+    # --- filled by sprint_metrics_extra.enrich -----------------------
+    bus_pct: float | None = None
+    tech_pct: float | None = None
+    sup_pct: float | None = None
+
+    # Availability: working days in the sprint window minus vacation/sick.
+    work_days: int = 0
+    absent_days: int = 0
+    avail_hours: float | None = None
+    absences_known: bool = False
+
+    # Time logged on the daily, attributed to the issue's assignee.
+    logged_hours: float = 0.0
+    logged_plan_h: float = 0.0
+    logged_added_h: float = 0.0
+    logged_out_h: float = 0.0  # DM/BOTS issue that is not in this sprint
+    logged_other_h: float = 0.0  # another team's project
+    visible_pct: float | None = None  # logged / available
+    unplanned_pct: float | None = None  # (added + out + other) / logged
+
+    # Done issues: hours actually logged vs SP x 6.
+    done_logged_h: float = 0.0
+    done_estimate_h: float = 0.0
+    overrun_pct: float | None = None
+    overrun_count: int = 0  # done issues that took > 150% of the estimate
+
+    # Merge requests opened during the sprint.
+    mr_count: int = 0
+    mr_plan: int = 0
+    mr_added: int = 0
+    mr_not_in_sprint: int = 0
+    mr_no_task: int = 0
+    mr_foreign_repo: int = 0
+
+    cycle_days_median: float | None = None  # In Progress -> resolved, done issues
+    returns_count: int = 0  # review/testing -> In Progress
+    added_unjustified: int = 0  # added mid-sprint without Blocker/Critical
+    dor_violations: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -292,5 +365,5 @@ def _finalize(dev: DevMetrics) -> None:
     if dev.planned_sp > 0:
         dev.plan_done_pct = round(100.0 * dev.done_planned_sp / dev.planned_sp, 1)
     for name, value in list(vars(dev).items()):
-        if isinstance(value, float) and name != "plan_done_pct":
+        if isinstance(value, float) and not name.endswith("_pct") and name != "cycle_days_median":
             setattr(dev, name, round(value, 2))

@@ -528,4 +528,9 @@ class SprintMetricsRow(Base):
     complete_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     developers_json: Mapped[list[dict[str, object]]] = mapped_column(JSON, default=list)
     issues_json: Mapped[list[dict[str, object]]] = mapped_column(JSON, default=list)
+    # Things to talk through with people: added without urgency, time and
+    # MRs outside the sprint, DoR breaks (see sprint_metrics_extra).
+    unplanned_json: Mapped[list[dict[str, object]]] = mapped_column(JSON, default=list)
+    # METRICS_VERSION the row was computed with; older closed rows are redone.
+    version: Mapped[int] = mapped_column(Integer, default=0)
     computed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
