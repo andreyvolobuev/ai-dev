@@ -1,0 +1,296 @@
+"""Per-developer sprint metrics (plan vs fact) from Jira sprint reports.
+
+Pure computation, no I/O. Input is what Jira's sprint report
+(``/rest/greenhopper/1.0/rapid/charts/sprintreport``) returns plus a
+little per-issue detail (labels and the list of sprints the issue has
+been in). Output is one flat row per assignee — the shape Grafana's
+Infinity datasource renders without any transformations.
+
+Definitions (agreed with the team lead, Dec 2026):
+
+* **planned** — the issue was in the sprint when it started (Jira's
+  ``issueKeysAddedDuringSprint`` does not list it). SP = estimate at
+  sprint start (``estimateStatistic``), same as Jira's velocity chart.
+* **added** — the issue entered the sprint after it started. SP =
+  estimate at the moment it was added.
+* **new / carried** — a planned issue is *carried* if it had been in
+  an earlier team sprint (one matching the sprint name pattern) before
+  this one; otherwise it is *new*.
+* **done** — Jira's ``completedIssues`` for this sprint.
+* **not done** — still open when the sprint ended (or right now, for
+  the active sprint).
+* **removed** — taken out of the sprint while it was running
+  (``puntedIssues``).
+* **sprint goal** — issue has the ``sprint-goal`` label.
+
+The assignee is the issue's *current* assignee (that is what the sprint
+report carries) — a task handed over mid-sprint counts for the last
+person.
+"""
+
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass, field
+from datetime import datetime
+from typing import Any
+
+UNASSIGNED_LOGIN = "-"
+UNASSIGNED_NAME = "Без исполнителя"
+TEAM_LOGIN = "*"
+TEAM_NAME = "Вся команда"
+
+KIND_LABELS = {"dmp-bus": "bus", "dmp-tech": "tech", "dmp-sup": "sup"}
+
+
+@dataclass(frozen=True)
+class SprintRef:
+    id: int
+    name: str
+    state: str
+    start: datetime | None
+
+
+@dataclass(frozen=True)
+class IssueDetail:
+    key: str
+    labels: tuple[str, ...] = ()
+    # Ids of every sprint the issue has been in (Jira "Sprint" field).
+    sprint_ids: tuple[int, ...] = ()
+    summary: str = ""
+    status: str = ""
+
+
+@dataclass
+class IssueOutcome:
+    """Classification of one issue inside one sprint (drill-down)."""
+
+    key: str
+    summary: str
+    status: str
+    assignee: str
+    assignee_name: str
+    sp_initial: float | None
+    sp_current: float | None
+    planned: bool
+    carried: bool
+    outcome: str  # done | not_done | removed | done_elsewhere
+    sprint_goal: bool
+    kind: str  # bus | tech | sup | other
+    sprints_count: int
+
+
+@dataclass
+class DevMetrics:
+    sprint_id: int
+    sprint_name: str
+    sprint_state: str
+    assignee: str
+    assignee_name: str
+
+    planned_count: int = 0
+    planned_sp: float = 0.0
+    planned_new_count: int = 0
+    planned_new_sp: float = 0.0
+    planned_carried_count: int = 0
+    planned_carried_sp: float = 0.0
+    added_count: int = 0
+    added_sp: float = 0.0
+
+    done_count: int = 0
+    done_sp: float = 0.0
+    done_planned_count: int = 0
+    done_planned_sp: float = 0.0
+    done_added_count: int = 0
+    done_added_sp: float = 0.0
+
+    not_done_count: int = 0
+    not_done_sp: float = 0.0
+    removed_count: int = 0
+    removed_sp: float = 0.0
+
+    goal_count: int = 0
+    goal_done_count: int = 0
+    worked_on_goal: bool = False
+    goal_all_done: bool | None = None
+
+    plan_done_pct: float | None = None
+
+    bus_sp: float = 0.0
+    tech_sp: float = 0.0
+    sup_sp: float = 0.0
+    other_sp: float = 0.0
+
+    done_without_estimate: int = 0
+    estimate_change_sp: float = 0.0
+    chronic_count: int = 0  # issues that have been in 3+ team sprints
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+@dataclass
+class SprintMetrics:
+    sprint: SprintRef
+    developers: list[DevMetrics] = field(default_factory=list)
+    issues: list[IssueOutcome] = field(default_factory=list)
+
+
+def _sp(stat: Any) -> float | None:
+    """Pull the numeric value out of a sprint-report estimate statistic."""
+    if not isinstance(stat, dict):
+        return None
+    value = (stat.get("statFieldValue") or {}).get("value")
+    if value is None:
+        return None
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _kind(labels: tuple[str, ...]) -> str:
+    for label in labels:
+        if label in KIND_LABELS:
+            return KIND_LABELS[label]
+    return "other"
+
+
+def compute_sprint_metrics(
+    sprint: SprintRef,
+    report: dict[str, Any],
+    details: dict[str, IssueDetail],
+    team_sprints: dict[int, SprintRef],
+    *,
+    goal_label: str = "sprint-goal",
+) -> SprintMetrics:
+    """Turn one sprint report into per-developer rows plus a team row.
+
+    ``report`` is the ``contents`` object of the sprint report.
+    ``team_sprints`` maps id -> SprintRef for every sprint that matches
+    the team naming pattern; it decides what "carried" means.
+    """
+    added_keys = set((report.get("issueKeysAddedDuringSprint") or {}).keys())
+    buckets = (
+        ("completedIssues", "done"),
+        ("issuesNotCompletedInCurrentSprint", "not_done"),
+        ("puntedIssues", "removed"),
+        ("issuesCompletedInAnotherSprint", "done_elsewhere"),
+    )
+
+    issues: list[IssueOutcome] = []
+    seen: set[str] = set()
+    for bucket, outcome in buckets:
+        for entry in report.get(bucket) or []:
+            key = entry.get("key")
+            if not key or key in seen:
+                continue
+            seen.add(key)
+            detail = details.get(key, IssueDetail(key=key))
+            earlier_team_sprints = [
+                sid for sid in detail.sprint_ids
+                if sid != sprint.id and sid in team_sprints
+                and _before(team_sprints[sid], sprint)
+            ]
+            team_sprint_ids = {sid for sid in detail.sprint_ids if sid in team_sprints}
+            team_sprint_ids.add(sprint.id)
+            issues.append(IssueOutcome(
+                key=key,
+                summary=entry.get("summary") or detail.summary,
+                status=detail.status,
+                assignee=entry.get("assignee") or UNASSIGNED_LOGIN,
+                assignee_name=entry.get("assigneeName") or UNASSIGNED_NAME,
+                sp_initial=_sp(entry.get("estimateStatistic")),
+                sp_current=_sp(entry.get("currentEstimateStatistic")),
+                planned=key not in added_keys,
+                carried=bool(earlier_team_sprints),
+                outcome=outcome,
+                sprint_goal=goal_label in detail.labels,
+                kind=_kind(detail.labels),
+                sprints_count=len(team_sprint_ids),
+            ))
+
+    by_dev: dict[str, DevMetrics] = {}
+    team = DevMetrics(sprint.id, sprint.name, sprint.state, TEAM_LOGIN, TEAM_NAME)
+    for issue in issues:
+        dev = by_dev.get(issue.assignee)
+        if dev is None:
+            dev = DevMetrics(
+                sprint.id, sprint.name, sprint.state,
+                issue.assignee, issue.assignee_name,
+            )
+            by_dev[issue.assignee] = dev
+        _accumulate(dev, issue)
+        _accumulate(team, issue)
+
+    developers = sorted(
+        by_dev.values(),
+        key=lambda d: (d.assignee == UNASSIGNED_LOGIN, d.assignee_name),
+    )
+    developers.append(team)
+    for dev in developers:
+        _finalize(dev)
+    return SprintMetrics(sprint=sprint, developers=developers, issues=issues)
+
+
+def _before(a: SprintRef, b: SprintRef) -> bool:
+    if a.start and b.start:
+        return a.start < b.start
+    return a.id < b.id
+
+
+def _accumulate(dev: DevMetrics, issue: IssueOutcome) -> None:
+    sp = issue.sp_initial or 0.0
+    if issue.planned:
+        dev.planned_count += 1
+        dev.planned_sp += sp
+        if issue.carried:
+            dev.planned_carried_count += 1
+            dev.planned_carried_sp += sp
+        else:
+            dev.planned_new_count += 1
+            dev.planned_new_sp += sp
+    else:
+        dev.added_count += 1
+        dev.added_sp += sp
+
+    if issue.outcome == "done":
+        dev.done_count += 1
+        dev.done_sp += sp
+        if issue.planned:
+            dev.done_planned_count += 1
+            dev.done_planned_sp += sp
+        else:
+            dev.done_added_count += 1
+            dev.done_added_sp += sp
+        if not issue.sp_initial:
+            dev.done_without_estimate += 1
+    elif issue.outcome == "not_done":
+        dev.not_done_count += 1
+        dev.not_done_sp += sp
+    elif issue.outcome == "removed":
+        dev.removed_count += 1
+        dev.removed_sp += sp
+
+    if issue.outcome != "removed":
+        setattr(dev, f"{issue.kind}_sp", getattr(dev, f"{issue.kind}_sp") + sp)
+
+    if issue.sprint_goal and issue.outcome != "removed":
+        dev.goal_count += 1
+        if issue.outcome == "done":
+            dev.goal_done_count += 1
+
+    if issue.sp_initial is not None and issue.sp_current is not None:
+        dev.estimate_change_sp += issue.sp_current - issue.sp_initial
+
+    if issue.sprints_count >= 3:
+        dev.chronic_count += 1
+
+
+def _finalize(dev: DevMetrics) -> None:
+    dev.worked_on_goal = dev.goal_count > 0
+    dev.goal_all_done = (dev.goal_done_count == dev.goal_count) if dev.goal_count else None
+    if dev.planned_sp > 0:
+        dev.plan_done_pct = round(100.0 * dev.done_planned_sp / dev.planned_sp, 1)
+    for name, value in list(vars(dev).items()):
+        if isinstance(value, float) and name != "plan_done_pct":
+            setattr(dev, name, round(value, 2))

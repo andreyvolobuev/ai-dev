@@ -506,3 +506,26 @@ class EventRow(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_utcnow, index=True
     )
+
+
+class SprintMetricsRow(Base):
+    """Snapshot of per-developer sprint metrics, one row per Jira sprint.
+
+    Written by :class:`SprintMetricsCollector`; read by the
+    ``/api/sprint-metrics`` endpoints that feed the Grafana dashboard.
+    Closed sprints are computed once; the active one is refreshed on
+    every collector tick.
+    """
+
+    __tablename__ = "sprint_metrics"
+
+    sprint_id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    board_id: Mapped[int] = mapped_column(Integer)
+    name: Mapped[str] = mapped_column(String(256))
+    state: Mapped[str] = mapped_column(String(16), index=True)
+    start_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    end_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    complete_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    developers_json: Mapped[list[dict[str, object]]] = mapped_column(JSON, default=list)
+    issues_json: Mapped[list[dict[str, object]]] = mapped_column(JSON, default=list)
+    computed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)

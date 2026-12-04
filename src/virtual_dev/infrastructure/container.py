@@ -24,6 +24,8 @@ from virtual_dev.adapters.message_bus import SqlAlchemyMessageBus
 from virtual_dev.adapters.mr_history import LocalMrHistory
 from virtual_dev.adapters.secrets import EnvSecrets
 from virtual_dev.adapters.task_tracker import JiraTaskTracker
+from virtual_dev.adapters.task_tracker.jira_sprint_reports import JiraSprintReportClient
+from virtual_dev.application.services.sprint_metrics_collector import SprintMetricsCollector
 from virtual_dev.adapters.vcs import GitIdentity, GitLabVcs
 from virtual_dev.application.agents.dev import DevAgent
 from virtual_dev.application.agents.devops import DevOpsAgent
@@ -115,6 +117,9 @@ class Container:
     recovery_service: RecoveryService
     # Per-subsystem last-success timestamps, surfaced via /healthz.
     health: HealthTracker
+    # Sprint plan/fact metrics for the Grafana dashboard. None when Jira
+    # is not configured or SPRINT_METRICS_BOARD_ID=0.
+    sprint_metrics_collector: SprintMetricsCollector | None = None
 
     async def init_db(self) -> None:
         """Apply Alembic migrations to head. Used by ``virtual-dev db init``.
@@ -482,6 +487,21 @@ def build_container(config_dir: Path | str = "config") -> Container:
         trace=trace,
         recovery_service=recovery_service,
         health=health,
+        sprint_metrics_collector=_build_sprint_metrics_collector(settings, session_factory),
+    )
+
+
+def _build_sprint_metrics_collector(
+    settings: Settings,
+    session_factory: async_sessionmaker[AsyncSession],
+) -> SprintMetricsCollector | None:
+    if not (settings.jira_url and settings.jira_token and settings.sprint_metrics_board_id):
+        return None
+    return SprintMetricsCollector(
+        client=JiraSprintReportClient(url=settings.jira_url, token=settings.jira_token),
+        session_factory=session_factory,
+        board_id=settings.sprint_metrics_board_id,
+        name_regex=settings.sprint_metrics_name_regex,
     )
 
 

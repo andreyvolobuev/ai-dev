@@ -1,0 +1,62 @@
+{% extends "base.html" %}
+{% block title %}Спринты — Virtual Dev{% endblock %}
+{% block content %}
+<h1>Метрики спринта</h1>
+<form method="get" action="/sprints">
+    <select name="sprint" onchange="this.form.submit()">
+        {% for s in sprints %}
+        <option value="{{ s.sprint_id }}" {% if current and s.sprint_id == current.sprint_id %}selected{% endif %}>
+            {{ s.name }}{% if s.state == "active" %} (идёт){% endif %}
+        </option>
+        {% endfor %}
+    </select>
+</form>
+{% if not current %}
+<div class="empty">Метрики ещё не собраны.</div>
+{% else %}
+<p style="color:#888">SP на старте спринта. Пересчитано: {{ current.computed_at.strftime("%d.%m %H:%M") if current.computed_at else "-" }} UTC.
+JSON для Графаны: <a href="/api/sprint-metrics?sprint={{ current.sprint_id }}">/api/sprint-metrics?sprint={{ current.sprint_id }}</a></p>
+<table>
+    <thead>
+    <tr>
+        <th>Разработчик</th>
+        <th>Взял на старте<br>задач / SP</th>
+        <th>Новые<br>задач / SP</th>
+        <th>Переехали<br>задач / SP</th>
+        <th>Добавлено по ходу<br>задач / SP</th>
+        <th>Закрыл всего<br>задач / SP</th>
+        <th>Закрыл из плана<br>задач / SP</th>
+        <th>Закрыл добавленных<br>задач / SP</th>
+        <th>Выполнение плана</th>
+        <th>Не закрыто<br>задач / SP</th>
+        <th>Убрано из спринта</th>
+        <th>Цели спринта<br>закрыл / всего</th>
+        <th>bus / tech / sup / без метки, SP</th>
+        <th>Закрыто без оценки</th>
+        <th>В 3+ спринтах</th>
+    </tr>
+    </thead>
+    <tbody>
+    {% for d in developers %}
+    <tr {% if d.assignee == "*" %}style="font-weight:600;background:#fafafa"{% endif %}>
+        <td>{{ d.assignee_name }}{% if d.assignee not in ("*", "-") %} <span style="color:#888">@{{ d.assignee }}</span>{% endif %}</td>
+        <td>{{ d.planned_count }} / {{ d.planned_sp }}</td>
+        <td>{{ d.planned_new_count }} / {{ d.planned_new_sp }}</td>
+        <td>{{ d.planned_carried_count }} / {{ d.planned_carried_sp }}</td>
+        <td>{{ d.added_count }} / {{ d.added_sp }}</td>
+        <td>{{ d.done_count }} / {{ d.done_sp }}</td>
+        <td>{{ d.done_planned_count }} / {{ d.done_planned_sp }}</td>
+        <td>{{ d.done_added_count }} / {{ d.done_added_sp }}</td>
+        <td>{% if d.plan_done_pct is not none %}{{ d.plan_done_pct }}%{% else %}-{% endif %}</td>
+        <td>{{ d.not_done_count }} / {{ d.not_done_sp }}</td>
+        <td>{{ d.removed_count }} / {{ d.removed_sp }}</td>
+        <td>{% if d.goal_count %}{{ d.goal_done_count }} / {{ d.goal_count }}{% if d.goal_all_done %} <span class="badge badge-ok">все</span>{% endif %}{% else %}-{% endif %}</td>
+        <td>{{ d.bus_sp }} / {{ d.tech_sp }} / {{ d.sup_sp }} / {{ d.other_sp }}</td>
+        <td>{{ d.done_without_estimate }}</td>
+        <td>{{ d.chronic_count }}</td>
+    </tr>
+    {% endfor %}
+    </tbody>
+</table>
+{% endif %}
+{% endblock %}

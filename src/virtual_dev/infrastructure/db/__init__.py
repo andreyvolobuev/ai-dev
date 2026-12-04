@@ -18,6 +18,7 @@ from virtual_dev.infrastructure.db.models import (
     PlanRow,
     ProcessedReviewCommentRow,
     ProcessedThreadPostRow,
+    SprintMetricsRow,
     TaskRow,
     TicketResetRow,
 )
@@ -35,6 +36,7 @@ __all__ = [
     "PlanRow",
     "ProcessedReviewCommentRow",
     "ProcessedThreadPostRow",
+    "SprintMetricsRow",
     "TaskRow",
     "TicketResetRow",
     "make_engine",

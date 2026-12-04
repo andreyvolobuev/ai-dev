@@ -185,3 +185,12 @@ class Settings(BaseSettings):
     # within a coffee break, loose enough not to thrash on a long
     # legitimate dev run.
     recovery_sweep_interval_seconds: int = 600
+
+    # --- Sprint metrics (Grafana dashboard) ---
+    # Jira board whose sprints are measured ("Добыча данных", DM + BOTS).
+    # 0 disables the collector.
+    sprint_metrics_board_id: int = 803
+    # Only sprints named like «26 Q4 S5 (30.11 - 13.12)» are team sprints;
+    # helper sprints (Challenge tasks, etc.) are ignored.
+    sprint_metrics_name_regex: str = r"^\d{2} Q\d S\d+ \("
+    sprint_metrics_poll_interval_seconds: int = 3600

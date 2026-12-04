@@ -39,6 +39,7 @@ from virtual_dev.infrastructure.db import (
 )
 from virtual_dev.infrastructure.db.base import session_scope
 from virtual_dev.infrastructure.db.mappers import row_to_plan
+from virtual_dev.presentation.web.sprint_metrics import build_router as build_sprint_metrics_router
 from virtual_dev.runtime.workers import (
     AgentRunner,
     AnalystInbox,
@@ -241,6 +242,15 @@ def create_app(container: Container, *, start_scheduler: bool = True) -> FastAPI
         },
     )
 
+    # Sprint plan/fact metrics for Grafana — plain Jira reads, no LLM.
+    sprint_metrics_poller: PollerWorker | None = None
+    if container.sprint_metrics_collector is not None:
+        sprint_metrics_poller = PollerWorker(
+            name="sprint-metrics",
+            interval_seconds=container.settings.sprint_metrics_poll_interval_seconds,
+            ticks={"collect": container.sprint_metrics_collector.tick},
+        )
+
     mm_listener: MmThreadListener | None = None
     mm_catchup_poller: PollerWorker | None = None
     if container.chat is not None and container.vcs is not None:
@@ -323,6 +333,10 @@ def create_app(container: Container, *, start_scheduler: bool = True) -> FastAPI
             background.append(asyncio.create_task(
                 recovery_poller.run_forever(), name="recovery-poller",
             ))
+            if sprint_metrics_poller is not None:
+                background.append(asyncio.create_task(
+                    sprint_metrics_poller.run_forever(), name="sprint-metrics-poller",
+                ))
             if mm_listener is not None:
                 background.append(asyncio.create_task(
                     mm_listener.run_forever(), name="mm-thread-listener",
@@ -351,6 +365,8 @@ def create_app(container: Container, *, start_scheduler: bool = True) -> FastAPI
                 coalescer_poller.stop(),
                 recovery_poller.stop(),
             ]
+            if sprint_metrics_poller is not None:
+                stop_signals.append(sprint_metrics_poller.stop())
             if mm_listener is not None:
                 stop_signals.append(mm_listener.stop())
             if mm_catchup_poller is not None:
@@ -365,6 +381,7 @@ def create_app(container: Container, *, start_scheduler: bool = True) -> FastAPI
     app.state.orchestrator = orchestrator
     app.state.analyst_runner = analyst_runner
     app.state.dev_runners = dev_runners
+    app.include_router(build_sprint_metrics_router(container.session_factory, templates))
 
     def _status_block() -> dict[str, object]:
         return {
@@ -377,6 +394,12 @@ def create_app(container: Container, *, start_scheduler: bool = True) -> FastAPI
             "devops_poller_running": devops_poller.is_running,
             "reviewer_stats": reviewer_poller.stats.__dict__,
             "devops_stats": devops_poller.stats.__dict__,
+            "sprint_metrics_poller_running": bool(
+                sprint_metrics_poller and sprint_metrics_poller.is_running
+            ),
+            "sprint_metrics_stats": (
+                sprint_metrics_poller.stats.__dict__ if sprint_metrics_poller else {}
+            ),
             "mm_listener_running": bool(mm_listener and mm_listener.is_running),
             "mm_listener_stats": mm_listener.stats.__dict__ if mm_listener else {},
             "jira_configured": container.task_tracker is not None,

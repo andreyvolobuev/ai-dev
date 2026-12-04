@@ -37,6 +37,7 @@ _EXPECTED_TABLES = {
     "processed_thread_posts",
     "processed_review_comments",
     "intake_requests",
+    "sprint_metrics",
 }
 
 # Per UniqueConstraint defined in models.py.
