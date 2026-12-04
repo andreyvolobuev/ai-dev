@@ -56,6 +56,21 @@ def normalize_pg_ssl(db_url: str, *, target: str) -> str:
     return urlunparse(parsed._replace(query=urlencode(params)))
 
 
+def to_async_pg_url(db_url: str) -> str:
+    """Force the asyncpg driver on a PostgreSQL DSN.
+
+    The runtime engine is async-only, but a DSN written for libpq
+    (``postgresql://`` / ``postgres://`` / ``postgresql+psycopg2://``)
+    makes SQLAlchemy pick psycopg2 and the app crash-loops at startup
+    with «The asyncio extension requires an async driver». Alembic
+    strips the driver again on its side, so one DSN serves both.
+    """
+    for prefix in ("postgresql+psycopg2://", "postgresql://", "postgres://"):
+        if db_url.startswith(prefix):
+            return "postgresql+asyncpg://" + db_url[len(prefix):]
+    return db_url
+
+
 def make_engine(db_url: str, *, echo: bool = False) -> AsyncEngine:
     """Create an async engine tuned for the dialect in ``db_url``.
 
@@ -82,7 +97,7 @@ def make_engine(db_url: str, *, echo: bool = False) -> AsyncEngine:
             cursor.close()
     else:
         engine = create_async_engine(
-            normalize_pg_ssl(db_url, target="asyncpg"),
+            normalize_pg_ssl(to_async_pg_url(db_url), target="asyncpg"),
             echo=echo,
             future=True,
             pool_size=10,

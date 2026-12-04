@@ -65,3 +65,27 @@ def test_to_sync_url_keeps_sslmode_for_alembic() -> None:
 
 def test_to_sync_url_sqlite_untouched() -> None:
     assert _to_sync_url("sqlite+aiosqlite:///./data/x.db") == "sqlite:///./data/x.db"
+
+# --- driver normalisation (release #16 crash-loop: DB_DSN without +asyncpg) ---
+
+import pytest  # noqa: E402
+
+from virtual_dev.infrastructure.db.base import make_engine, to_async_pg_url  # noqa: E402
+from virtual_dev.infrastructure.db.migrations import _to_sync_url  # noqa: E402
+
+
+@pytest.mark.parametrize("dsn", [
+    "postgresql://u:p@h:5432/db?sslmode=require",
+    "postgres://u:p@h:5432/db?sslmode=require",
+    "postgresql+psycopg2://u:p@h:5432/db?sslmode=require",
+    "postgresql+asyncpg://u:p@h:5432/db?sslmode=require",
+])
+def test_any_pg_dsn_gets_async_driver(dsn: str) -> None:
+    assert to_async_pg_url(dsn) == "postgresql+asyncpg://u:p@h:5432/db?sslmode=require"
+    engine = make_engine(dsn)  # must not raise "requires an async driver"
+    assert engine.dialect.driver == "asyncpg"
+    assert _to_sync_url(dsn).startswith(("postgresql://", "postgresql+psycopg2://"))
+
+
+def test_sqlite_dsn_untouched() -> None:
+    assert to_async_pg_url("sqlite+aiosqlite:///x.db") == "sqlite+aiosqlite:///x.db"

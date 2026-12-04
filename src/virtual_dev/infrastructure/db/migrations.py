@@ -41,6 +41,9 @@ def _to_sync_url(db_url: str) -> str:
     so a single ``.env`` DSN works for both the app and migrations.
     """
     sync_url = db_url.replace("+aiosqlite", "", 1).replace("+asyncpg", "", 1)
+    if sync_url.startswith("postgres://"):
+        # SQLAlchemy 2 no longer accepts the bare ``postgres`` scheme.
+        sync_url = "postgresql://" + sync_url[len("postgres://"):]
     return normalize_pg_ssl(sync_url, target="psycopg2")
 
 
