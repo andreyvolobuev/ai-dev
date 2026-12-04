@@ -127,3 +127,21 @@ def test_findings_list() -> None:
 def test_balance_pct() -> None:
     team = _run()[0][TEAM_LOGIN]
     assert team.sup_pct == round(100 * 3 / 10, 1)
+
+
+def test_duty_task_is_its_own_bucket() -> None:
+    report = {**REPORT, "issuesNotCompletedInCurrentSprint": [*REPORT["issuesNotCompletedInCurrentSprint"], _e("DM-50", "alice", None)],
+              "issueKeysAddedDuringSprint": {"DM-2": True, "DM-50": True}}
+    duty = _d("DM-50", "alice", labels=("dmp-sup", "dm-duty"), epic="", components=(),
+              worklogs=(Worklog("2026-11-17", 2, "lead"), Worklog("2026-11-18", 1.5, "lead")))
+    details = {**DETAILS, "DM-50": duty}
+    m = compute_sprint_metrics(S, report, details, {4: S})
+    items = enrich(m, window=WINDOW, details=details, period_issues=PERIOD, merge_requests=[],
+                   absences=None, team=["alice", "bob"], own_groups=("sd-data-mining",), jira_url="https://jira")
+    alice = {d.assignee: d for d in m.developers}["alice"]
+    assert "DM-50" not in {i.key for i in m.issues}
+    assert alice.added_count == 1 and alice.planned_count == 1  # duty task not counted as work
+    assert alice.logged_duty_h == 3.5 and alice.logged_hours == 18
+    assert alice.unplanned_pct == round(100 * 4.5 / 14.5, 1)  # duty not "unplanned"
+    assert alice.sprint_avail_hours == 60 - 3.5
+    assert not any(i.key == "DM-50" for i in items)

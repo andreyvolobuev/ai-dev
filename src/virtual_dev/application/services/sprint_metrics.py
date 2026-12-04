@@ -22,6 +22,8 @@ Definitions (agreed with the team lead, Dec 2026):
 * **removed** — taken out of the sprint while it was running
   (``puntedIssues``).
 * **sprint goal** — issue has the ``sprint-goal`` label.
+* **duty** — the duty shift task (label ``dm-duty``) is not sprint work and
+  is left out of every plan/fact number; its hours are counted separately.
 
 The assignee is the issue's *current* assignee (that is what the sprint
 report carries) — a task handed over mid-sprint counts for the last
@@ -40,6 +42,9 @@ TEAM_LOGIN = "*"
 TEAM_NAME = "Вся команда"
 
 KIND_LABELS = {"dmp-bus": "bus", "dmp-tech": "tech", "dmp-sup": "sup"}
+# Duty shift task (one per shift, hours for small things without their own
+# task). Not sprint work: kept out of plan/fact, its hours go to logged_duty_h.
+DUTY_LABEL = "dm-duty"
 
 
 @dataclass(frozen=True)
@@ -175,7 +180,9 @@ class DevMetrics:
     logged_added_h: float = 0.0
     logged_out_h: float = 0.0  # DM/BOTS issue that is not in this sprint
     logged_other_h: float = 0.0  # another team's project
-    visible_pct: float | None = None  # logged / available
+    logged_duty_h: float = 0.0  # duty shift task (label dm-duty)
+    visible_pct: float | None = None  # logged (duty included) / available
+    sprint_avail_hours: float | None = None  # available minus duty: left for sprint work
     unplanned_pct: float | None = None  # (added + out + other) / logged
 
     # Done issues: hours actually logged vs SP x 6.
@@ -259,6 +266,8 @@ def compute_sprint_metrics(
                 continue
             seen.add(key)
             detail = details.get(key, IssueDetail(key=key))
+            if DUTY_LABEL in detail.labels:
+                continue
             earlier_team_sprints = [
                 sid for sid in detail.sprint_ids
                 if sid != sprint.id and sid in team_sprints

@@ -7,6 +7,8 @@ This module adds "where did the time go":
   everyone, so a worklog's author is NOT the person who worked; we
   attribute hours to the issue's assignee). Split into plan / added mid-
   sprint / DM-BOTS issue outside the sprint / another team's project.
+* **Duty** — hours on the shift task (label ``dm-duty``) are their own
+  bucket: visible work, but neither plan nor "unplanned".
 * **Visibility** — logged hours vs available hours (working days minus
   vacation and sick leave, 6 ideal hours a day). The gap is work nobody
   can see: favours done in private messages, untracked requests.
@@ -32,6 +34,7 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 
 from virtual_dev.application.services.sprint_metrics import (
+    DUTY_LABEL,
     TEAM_LOGIN,
     UNASSIGNED_LOGIN,
     DevMetrics,
@@ -133,7 +136,9 @@ def enrich(
             continue
         issue = outcome.get(key)
         login = (issue.assignee if issue else detail.assignee) or UNASSIGNED_LOGIN
-        if issue is not None:
+        if DUTY_LABEL in detail.labels:
+            field = "logged_duty_h"
+        elif issue is not None:
             field = "logged_plan_h" if issue.planned else "logged_added_h"
         elif detail.project in _OWN_PROJECTS:
             field = "logged_out_h"
@@ -236,13 +241,15 @@ def enrich(
             dev.sup_pct = round(100 * dev.sup_sp / total_kind, 1)
         if dev.avail_hours:
             dev.visible_pct = round(100 * dev.logged_hours / dev.avail_hours, 1)
-        if dev.logged_hours > 0:
+            dev.sprint_avail_hours = round(max(dev.avail_hours - dev.logged_duty_h, 0.0), 2)
+        sprint_work_h = dev.logged_hours - dev.logged_duty_h
+        if sprint_work_h > 0:
             unplanned = dev.logged_added_h + dev.logged_out_h + dev.logged_other_h
-            dev.unplanned_pct = round(100 * unplanned / dev.logged_hours, 1)
+            dev.unplanned_pct = round(100 * unplanned / sprint_work_h, 1)
         if dev.done_estimate_h > 0:
             dev.overrun_pct = round(100 * dev.done_logged_h / dev.done_estimate_h, 1)
         for name in ("logged_hours", "logged_plan_h", "logged_added_h", "logged_out_h",
-                     "logged_other_h", "done_logged_h", "done_estimate_h", "avail_hours"):
+                     "logged_other_h", "logged_duty_h", "done_logged_h", "done_estimate_h", "avail_hours"):
             value = getattr(dev, name)
             if isinstance(value, float):
                 setattr(dev, name, round(value, 2))
