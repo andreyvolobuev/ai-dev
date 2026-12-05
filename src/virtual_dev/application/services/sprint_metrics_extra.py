@@ -274,7 +274,9 @@ def enrich(
     for mr in merge_requests:
         if not (start.isoformat() <= mr.created_at[:10] <= end.isoformat()):
             continue
-        keys = sorted(set(_KEY_RE.findall(f"{mr.title} {mr.source_branch} {mr.description}")))
+        # The rule is "one task - one MR": the key belongs in the title or the
+        # branch; a ticket merely mentioned in the description does not count.
+        keys = sorted(set(_KEY_RE.findall(f"{mr.title} {mr.source_branch}")))
         own = [k for k in keys if k.split("-")[0] in _OWN_PROJECTS]
         in_sprint = [outcome[k] for k in own if k in outcome]
         if any(i.planned for i in in_sprint):

@@ -374,34 +374,51 @@ def reserve_by_tool(
 
 
 # ----------------------------------------------------------------- retro
+SPRINT_DAYS = 14
+
+
+def _sprints(days: float) -> int:
+    """Calendar days -> sprints it spans (at least 1)."""
+    return max(1, -(-int(days) // SPRINT_DAYS))
+
+
 def retro_items(
-    items: dict[str, IssueDetail], *, window: tuple[date, date], now: datetime,
-    jira_url: str, stale_days: int = 28,
+    items: dict[str, IssueDetail], *, window: tuple[date, date], now: datetime, jira_url: str,
 ) -> dict[str, Any]:
+    """Retro agreements in one sprint: new, carried over from earlier, closed.
+
+    ``carried`` — created before the sprint and still open at its end.
+    ``open_list`` — open right now, with how many sprints each has lived.
+    ``closed_sprints_median`` — how many sprints a closed agreement took.
+    """
     start, end = window
-    created_in = closed_in = 0
-    closed_ages: list[float] = []
+    new = carried = closed = 0
+    closed_ages: list[int] = []
     open_list = []
     for d in items.values():
         c = d.created
-        if c is not None and start <= c.date() <= end:
-            created_in += 1
-        if d.resolved is not None and start <= d.resolved.date() <= end:
-            closed_in += 1
-            if c is not None:
-                closed_ages.append((d.resolved - c).days)
-        if d.resolved is None and c is not None:
-            age = (now - c).days
+        if c is None:
+            continue
+        r = d.resolved
+        if start <= c.date() <= end:
+            new += 1
+        if c.date() < start and (r is None or r.date() > end):
+            carried += 1
+        if r is not None and start <= r.date() <= end:
+            closed += 1
+        if r is not None:
+            closed_ages.append(_sprints((r - c).days))
+        else:
             open_list.append({
                 "key": d.key, "title": d.summary, "url": f"{jira_url}/browse/{d.key}",
-                "assignee": d.assignee or UNASSIGNED_LOGIN, "age_days": age,
-                "stale": age > stale_days,
+                "assignee": d.assignee or UNASSIGNED_LOGIN,
+                "sprints": _sprints((now - c).days),
             })
     return {
-        "created": created_in,
-        "closed": closed_in,
-        "closed_age_median": statistics.median(closed_ages) if closed_ages else None,
+        "new": new,
+        "carried": carried,
+        "closed": closed,
+        "closed_sprints_median": statistics.median(closed_ages) if closed_ages else None,
         "open": len(open_list),
-        "open_stale": sum(1 for x in open_list if x["stale"]),
-        "open_list": sorted(open_list, key=lambda x: -x["age_days"]),
+        "open_list": sorted(open_list, key=lambda x: -x["sprints"]),
     }

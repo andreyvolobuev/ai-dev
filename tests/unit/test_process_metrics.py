@@ -129,9 +129,12 @@ def test_stale_reserve_retro() -> None:
         "DM-8": IssueDetail("DM-8", created=_dt("2026-09-01T10:00:00"),
                             resolved=_dt("2026-12-02T10:00:00")),
         "DM-9": IssueDetail("DM-9", created=_dt("2026-06-01T10:00:00")),
+        "DM-10": IssueDetail("DM-10", created=_dt("2026-11-01T10:00:00"),
+                             resolved=_dt("2026-12-20T10:00:00")),
     }
     r = retro_items(items, window=(date(2026, 11, 30), date(2026, 12, 13)), now=now, jira_url="https://j")
-    assert (r["created"], r["closed"], r["open"], r["open_stale"]) == (1, 1, 2, 1)
+    assert (r["new"], r["carried"], r["closed"], r["open"]) == (1, 2, 1, 2)  # DM-9 and DM-10 carried
+    assert r["open_list"][0]["key"] == "DM-9" and r["open_list"][0]["sprints"] == 14
 
 
 class _Resp:
@@ -210,26 +213,24 @@ async def test_flow_api(session_factory) -> None:
     http = TestClient(app)
 
     pipe = http.get("/api/flow/pipeline").json()
-    assert [p["sprint"] for p in pipe][-1] == "26 Q4 S6"
-    assert pipe[0]["commitment_pct"] == 100.0
-    assert pipe[-1]["scope_violations"] == 1 and pipe[-1]["unassigned"] == 1
+    assert pipe[-1]["sprint"] == "26 Q4 S6"
+    assert pipe[0]["commitment_pct"] == 100.0 and pipe[0]["typical_sp"] is None
+    assert pipe[-1]["typical_sp"] == 6.0  # median of 2,4,6,8,10 SP closed
+    assert pipe[-1]["scope_violations"] == 1
 
-    kpi = http.get("/api/flow/kpi", params={"board": "pipeline"}).json()
-    names = {k["metric"]: k for k in kpi}
-    assert names["Влёты в обход правила"]["status"] == 1
-    assert http.get("/api/flow/kpi", params={"board": "process"}).json()
-    assert http.get("/api/flow/kpi", params={"board": "health"}).json()
+    kpi = {k["metric"]: k for k in http.get("/api/flow/kpi").json()}
+    assert kpi["Выполнение (26 Q4 S5)"]["value"] == "100%"
+    assert kpi["В обход правила"]["value"] == "1 шт" and kpi["В обход правила"]["status_text"] == "внимание"
+    assert kpi["План к обычному"]["norm"] == "до 110%"
 
     scope = http.get("/api/flow/list", params={"kind": "scope"}).json()
     assert [s["key"] for s in scope] == ["DM-699"]
+    assert http.get("/api/flow/list", params={"kind": "mr_no_task"}).json() == []
+    assert http.get("/api/flow/process/trend").status_code == 200
 
-    tools = http.get("/api/flow/health/tools").json()
-    assert tools[0]["tool"] == "Rainbow" and tools[0]["people"] == 1 and tools[0]["status"] == 2
-
-    cap = http.get("/api/flow/people/capacity").json()
-    assert cap[0]["assignee"] == "alice" and cap[0]["done_count_median"] == 3.0
-    assert http.get("/api/flow/people/signals").status_code == 200
-    assert http.get("/api/flow/people/summary").status_code == 200
+    norm = http.get("/api/flow/people/norm").json()
+    assert norm[0]["assignee"] == "alice" and norm[0]["tasks"] == 3.0
+    assert http.get("/api/flow/people/signals", params={"all": "yes"}).status_code == 200
 
 
 async def test_transparency(session_factory) -> None:
@@ -250,9 +251,7 @@ async def test_transparency(session_factory) -> None:
     app.include_router(flow_metrics.build_router(session_factory))
     http = TestClient(app)
     rows = http.get("/api/flow/people/transparency").json()
-    assert rows[0]["assignee"] == "alice" and rows[0]["invisible_hours"] == 45.0 and rows[0]["status"] == 2
-    assert rows[-1]["is_team"]
-    trend = http.get("/api/flow/people/transparency/trend").json()
-    assert trend == [{"sprint": "26 Q4 S5", "@alice": 25.0, "Команда": 25.0}]
-    kpi = {k["metric"]: k for k in http.get("/api/flow/kpi", params={"board": "pipeline"}).json()}
-    assert kpi["Видимое время (списано / доступно)"]["status"] == 2
+    assert rows[0]["assignee"] == "alice" and rows[0]["avail"] == 60 and rows[0]["status"] == 2
+    assert rows[-1]["assignee"] == "Команда"
+    kpi = {k["metric"]: k for k in http.get("/api/flow/kpi").json()}
+    assert kpi["Видно времени"]["value"] == "25%" and kpi["Видно времени"]["status"] == 2

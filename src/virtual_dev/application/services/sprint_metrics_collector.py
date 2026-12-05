@@ -46,7 +46,7 @@ from virtual_dev.infrastructure.db.models import SprintMetricsRow
 _MSK = timezone(timedelta(hours=3))
 
 # Bump when the computation changes: closed sprints get recomputed once.
-METRICS_VERSION = 3
+METRICS_VERSION = 4
 
 _REPORT_BUCKETS = (
     "completedIssues",
