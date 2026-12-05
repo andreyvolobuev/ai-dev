@@ -153,6 +153,7 @@ def pipeline_row(row: SprintMetricsRow, typical_sp: float | None = None) -> dict
 
 # Hours / 6 vs SP closed: x1.2 is worth a look, x1.5 is a lot.
 OVER_WATCH, OVER_BAD = 1.2, 1.5
+UNDER = 0.8  # fewer hours than the estimate
 
 
 def _over_estimate_text(by_hours: float | None, sp_avg: float | None) -> str:
@@ -171,6 +172,8 @@ def _over_estimate_text(by_hours: float | None, sp_avg: float | None) -> str:
         return f"{text} ▲▲ x{ratio:.1f}"
     if ratio >= OVER_WATCH:
         return f"{text} ▲ x{ratio:.1f}"
+    if ratio <= UNDER:
+        return f"{text} ▼ x{ratio:.1f}"
     return text
 
 
