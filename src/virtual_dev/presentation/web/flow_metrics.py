@@ -268,7 +268,12 @@ def build_router(factory: async_sessionmaker[AsyncSession]) -> APIRouter:
     async def kpi(sprint: str = "current") -> list[dict[str, Any]]:
         rows = await rows_sorted()
         cur = pick(rows, sprint)
-        return sprint_kpi(rows, cur) if cur is not None else []
+        out = sprint_kpi(rows, cur) if cur is not None else []
+        prev = None
+        for r in out:  # group label only on the first row of a group
+            r["section"] = r["group"] if r["group"] != prev else ""
+            prev = r["group"]
+        return out
 
     @router.get("/api/flow/pipeline")
     async def pipeline(n: int = 12) -> list[dict[str, Any]]:
