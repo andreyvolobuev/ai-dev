@@ -99,17 +99,32 @@ def pipeline_row(row: SprintMetricsRow) -> dict[str, Any]:
         "scope_total": len(scope),
         "scope_violations": sum(1 for s in scope if not s.get("ok")),
         "unassigned": len(proc.get("unassigned") or []),
-        "logged_hours": t.get("logged_hours"),
-        "avail_hours": t.get("avail_hours"),
+        "logged_hours": t.get("logged_covered_h", t.get("logged_hours")),
+        "avail_hours": _covered_avail(t),
         "visible_pct": t.get("visible_pct"),
         "invisible_hours": _invisible(t),
         "invisible_pct": _sub100(t.get("visible_pct")),
+        "covered_days": t.get("covered_days"),
     }
 
 
 def _invisible(d: dict[str, Any]) -> float | None:
-    avail, logged = _num(d.get("avail_hours")), _num(d.get("logged_hours")) or 0.0
-    return round(max(avail - logged, 0.0), 1) if avail else None
+    """Hours available on logged days that nobody can see on the board."""
+    vis = _num(d.get("visible_pct"))
+    avail = _covered_avail(d)
+    if vis is None or not avail:
+        return None
+    return round(max(avail * (100 - vis) / 100, 0.0), 1)
+
+
+def _covered_avail(d: dict[str, Any]) -> float | None:
+    avail, wd = _num(d.get("avail_hours")), d.get("work_days") or 0
+    cov = d.get("covered_days")
+    if avail is None or not wd:
+        return None
+    if not isinstance(cov, int):
+        return avail
+    return round(avail * cov / wd, 1)
 
 
 def _sub100(v: Any) -> float | None:
@@ -117,7 +132,10 @@ def _sub100(v: Any) -> float | None:
     return round(max(100.0 - v, 0.0), 1) if v is not None else None
 
 
-def visibility_status(pct: float | None) -> int | None:
+def visibility_status(pct: float | None, covered_days: Any = None) -> int | None:
+    """Grey (no verdict) until at least 3 days of the sprint are logged."""
+    if isinstance(covered_days, int) and covered_days < 3:
+        return None
     return _status(pct, lambda x: x >= 70, lambda x: x >= 50)
 
 
@@ -331,16 +349,16 @@ def build_router(factory: async_sessionmaker[AsyncSession]) -> APIRouter:
                 "assignee": login,
                 "is_team": login == TEAM_LOGIN,
                 "sprint": _short(cur.name),
-                "avail_hours": d.get("avail_hours"),
-                "logged_hours": d.get("logged_hours"),
+                "avail_hours": _covered_avail(d),
+                "logged_hours": d.get("logged_covered_h", d.get("logged_hours")),
                 "invisible_hours": _invisible(d),
                 "visible_pct": vis,
                 "invisible_pct": _sub100(vis),
                 "own_median_pct": _median([v for v in own if v is not None]),
                 "logged_days": d.get("logged_days"),
-                "work_days": d.get("work_days"),
+                "work_days": d.get("covered_days", d.get("work_days")),
                 "absent_days": d.get("absent_days"),
-                "status": visibility_status(vis),
+                "status": visibility_status(vis, d.get("covered_days")),
             })
         out.sort(key=lambda r: (r["is_team"], r["visible_pct"] if r["visible_pct"] is not None else 999))
         return out
@@ -538,8 +556,9 @@ def _pipeline_kpi(cur: SprintMetricsRow, prev: SprintMetricsRow | None, closed: 
                     _status(v, lambda x: x == 0, lambda x: x <= 2), s))
     v = c["visible_pct"]
     out.append(_kpi("pipeline", "Прозрачность", "Видимое время (списано / доступно)", v, "%", "от 70%",
-                    visibility_status(v), s,
-                    f"Невидимо {c['invisible_hours']} ч: работа идёт, но мимо доски"))
+                    visibility_status(v, c["covered_days"]), s,
+                    f"Невидимо {c['invisible_hours']} ч: работа идёт, но мимо доски; "
+                    f"учтено дней: {c['covered_days']}"))
     stale = len((cur.process_json or {}).get("stale") or [])
     out.append(_kpi("pipeline", "Поток", "Задачи в работе без движения > 3 раб. дней", stale, "шт", "0",
                     _status(stale, lambda x: x == 0, lambda x: x <= 3), s))
@@ -581,12 +600,13 @@ def _process_kpi(cur: SprintMetricsRow, prev: SprintMetricsRow | None) -> list[d
                         _status(v, lambda x: x == 0, lambda x: x <= 2), s))
     # Daily
     v = t.get("logged_days")
-    wd = t.get("work_days") or 10
+    wd = t.get("covered_days") or t.get("work_days") or 10
     out.append(_kpi("process", "Дейли", "Дней со списанием времени (в среднем на человека)", v, f"из {wd}",
                     "от 80% дней", _status(_pct(v, wd), lambda x: x >= 80, lambda x: x >= 60), s))
     v = t.get("visible_pct")
     out.append(_kpi("process", "Дейли", "Видимое время (списано / доступно)", v, "%", "от 70%",
-                    visibility_status(v), s, f"Невидимо {_invisible(t)} ч на команду"))
+                    visibility_status(v, t.get("covered_days")), s,
+                    f"Невидимо {_invisible(t)} ч на команду; учтено дней: {t.get('covered_days')}"))
     v = len(proc.get("stale") or [])
     out.append(_kpi("process", "Дейли", "Задачи в работе без движения > 3 раб. дней", v, "шт", "0",
                     _status(v, lambda x: x == 0, lambda x: x <= 3), s))

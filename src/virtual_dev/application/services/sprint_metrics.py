@@ -195,7 +195,9 @@ class DevMetrics:
     logged_other_h: float = 0.0  # another team's project
     logged_duty_h: float = 0.0  # duty shift task (label dm-duty)
     logged_days: int = 0  # working days with any time logged (the daily habit)
-    visible_pct: float | None = None  # logged (duty included) / available
+    visible_pct: float | None = None  # logged (duty included) / available, covered days only
+    logged_covered_h: float = 0.0  # logged on covered days (the visibility numerator)
+    covered_days: int = 0  # working days already logged on a daily (= work_days once closed)
     sprint_avail_hours: float | None = None  # available minus duty: left for sprint work
     unplanned_pct: float | None = None  # (added + out + other) / logged
 

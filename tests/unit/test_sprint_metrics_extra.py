@@ -145,3 +145,31 @@ def test_duty_task_is_its_own_bucket() -> None:
     assert alice.unplanned_pct == round(100 * 4.5 / 14.5, 1)  # duty not "unplanned"
     assert alice.sprint_avail_hours == 80 - 3.5
     assert not any(i.key == "DM-50" for i in items)
+
+
+def test_covered_until_follows_the_daily() -> None:
+    from datetime import datetime
+
+    from virtual_dev.application.services.sprint_metrics_extra import covered_until
+
+    wed = date(2026, 12, 2)
+    assert covered_until(datetime(2026, 12, 2, 10)) == date(2026, 11, 30)  # before Wed daily: Mon
+    assert covered_until(datetime(2026, 12, 2, 15)) == date(2026, 12, 1)  # after Wed daily: Tue
+    assert covered_until(datetime(2026, 12, 3, 15)) == date(2026, 12, 1)  # Thu: no daily
+    assert covered_until(datetime(2026, 12, 4, 15)) == date(2026, 12, 3)  # Fri logs Wed + Thu
+    assert covered_until(datetime(2026, 12, 7, 15)) == date(2026, 12, 4)  # Mon logs Fri
+    assert covered_until(datetime(2026, 12, 7, 9)) == date(2026, 12, 3)  # Mon morning: Fri's daily
+    assert wed.weekday() == 2
+
+
+def test_visibility_counts_only_days_already_logged() -> None:
+    m = compute_sprint_metrics(S, REPORT, DETAILS, {4: S})
+    enrich(
+        m, window=WINDOW, details=DETAILS, period_issues=PERIOD, merge_requests=MRS,
+        absences={}, team=["alice", "bob"], own_groups=("sd-data-mining",),
+        jira_url="https://jira", covered_end=date(2026, 11, 18),
+    )
+    alice = next(d for d in m.developers if d.assignee == "alice")
+    assert (alice.work_days, alice.covered_days, alice.avail_hours) == (10, 3, 80)  # capacity: whole sprint
+    assert alice.logged_covered_h == 10 and alice.visible_pct == round(100 * 10 / 24, 1)
+    assert alice.logged_days == 2

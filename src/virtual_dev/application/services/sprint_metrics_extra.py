@@ -31,7 +31,7 @@ from __future__ import annotations
 import re
 import statistics
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 
 from virtual_dev.application.services.sprint_metrics import (
     DUTY_LABEL,
@@ -63,6 +63,30 @@ class UnplannedItem:
     detail: str = ""
 
 
+DAILY_WEEKDAYS = (0, 1, 2, 4)  # Mon, Tue, Wed, Fri — no daily on Thursday
+DAILY_DONE_HOUR_MSK = 13  # after this the day's daily is surely over
+
+
+def covered_until(now_msk: datetime) -> date:
+    """Last working day whose hours are already logged.
+
+    On a daily the team logs the previous working day(s): Monday logs
+    Friday, Friday logs Wednesday and Thursday. Before the daily is over
+    only the previous daily counts.
+    """
+    today = now_msk.date()
+    last = today if (today.weekday() in DAILY_WEEKDAYS and now_msk.hour >= DAILY_DONE_HOUR_MSK) else None
+    probe = today
+    while last is None:
+        probe -= timedelta(days=1)
+        if probe.weekday() in DAILY_WEEKDAYS:
+            last = probe
+    prev = last - timedelta(days=1)
+    while prev.weekday() >= 5:
+        prev -= timedelta(days=1)
+    return prev
+
+
 def work_days(start: date, end: date) -> list[date]:
     return [
         start + timedelta(days=i)
@@ -84,8 +108,15 @@ def enrich(
     jira_url: str,
     hours_per_day: float = 8.0,  # a working day; 1 SP = 6 ideal hours of it
     hours_per_sp: float = 6.0,
+    full_end: date | None = None,
+    covered_end: date | None = None,
 ) -> list[UnplannedItem]:
+    """``window`` is what already happened (worklogs, MRs); ``full_end`` is the
+    sprint's last day (capacity); ``covered_end`` is the last day whose hours
+    have been logged on a daily (visibility). Both default to the window end."""
     start, end = window
+    full_end = full_end or end
+    covered_end = min(covered_end or end, end)
     by_dev: dict[str, DevMetrics] = {d.assignee: d for d in metrics.developers}
     team_row = by_dev[TEAM_LOGIN]
     names = {d.assignee: d.assignee_name for d in metrics.developers}
@@ -111,18 +142,26 @@ def enrich(
         return row(login), team_row
 
     # -- availability ---------------------------------------------------
-    days = work_days(start, end)
+    days = work_days(start, full_end)
+    covered = [d for d in days if d <= covered_end]
+    covered_avail: dict[str, float] = {}
     for login in team:
         dev = row(login)
-        absent = {d for d in (absences or {}).get(login, set()) if d in days}
+        mine = (absences or {}).get(login, set())
+        absent = {d for d in mine if d in days}
         dev.work_days = len(days)
+        dev.covered_days = len(covered)
         dev.absent_days = len(absent)
         dev.absences_known = absences is not None
         dev.avail_hours = (len(days) - len(absent)) * hours_per_day
+        covered_avail[login] = (len(covered) - len({d for d in mine if d in covered})) * hours_per_day
         team_row.work_days = len(days)
+        team_row.covered_days = len(covered)
         team_row.absent_days += len(absent)
         team_row.avail_hours = (team_row.avail_hours or 0.0) + dev.avail_hours
         team_row.absences_known = absences is not None
+    covered_avail[TEAM_LOGIN] = sum(covered_avail.values())
+    covered_logged: dict[str, float] = {}
 
     # -- time -------------------------------------------------------------
     all_issues = {**period_issues, **details}
@@ -147,6 +186,12 @@ def enrich(
         for dev in both(login):
             setattr(dev, field, getattr(dev, field) + hours)
             dev.logged_hours += hours
+        cov_h = sum(
+            w.hours for w in detail.worklogs
+            if start.isoformat() <= w.day <= covered_end.isoformat()
+        )
+        for who in (login, TEAM_LOGIN):
+            covered_logged[who] = covered_logged.get(who, 0.0) + cov_h
         if field in ("logged_out_h", "logged_other_h"):
             out_of_sprint_h[(login, key)] = out_of_sprint_h.get((login, key), 0.0) + hours
             items.append(UnplannedItem(
@@ -157,7 +202,7 @@ def enrich(
             ))
 
     # -- daily habit: working days with any time logged ------------------
-    day_set = {d.isoformat() for d in days}
+    day_set = {d.isoformat() for d in covered}
     logged_on: dict[str, set[str]] = {}
     for key, detail in all_issues.items():
         issue = outcome.get(key)
@@ -256,8 +301,11 @@ def enrich(
             dev.bus_pct = round(100 * dev.bus_sp / total_kind, 1)
             dev.tech_pct = round(100 * dev.tech_sp / total_kind, 1)
             dev.sup_pct = round(100 * dev.sup_sp / total_kind, 1)
+        dev.logged_covered_h = round(covered_logged.get(dev.assignee, 0.0), 2)
+        cov = covered_avail.get(dev.assignee)
+        if cov:
+            dev.visible_pct = round(100 * covered_logged.get(dev.assignee, 0.0) / cov, 1)
         if dev.avail_hours:
-            dev.visible_pct = round(100 * dev.logged_hours / dev.avail_hours, 1)
             dev.sprint_avail_hours = round(max(dev.avail_hours - dev.logged_duty_h, 0.0), 2)
         sprint_work_h = dev.logged_hours - dev.logged_duty_h
         if sprint_work_h > 0:

@@ -12,7 +12,7 @@ from __future__ import annotations
 import asyncio
 import re
 from dataclasses import asdict
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta, timezone
 from typing import Any, Protocol
 
 from loguru import logger
@@ -39,9 +39,11 @@ from virtual_dev.application.services.sprint_metrics import (
     MergeRequestInfo,
     compute_sprint_metrics,
 )
-from virtual_dev.application.services.sprint_metrics_extra import enrich, work_days
+from virtual_dev.application.services.sprint_metrics_extra import covered_until, enrich, work_days
 from virtual_dev.infrastructure.db.base import session_scope
 from virtual_dev.infrastructure.db.models import SprintMetricsRow
+
+_MSK = timezone(timedelta(hours=3))
 
 # Bump when the computation changes: closed sprints get recomputed once.
 METRICS_VERSION = 3
@@ -196,6 +198,11 @@ class SprintMetricsCollector:
                 logger.exception("sprint metrics: failed for sprint {}", sprint_raw.get("name"))
         return {"team_sprints": len(team), "computed": computed}
 
+    def _now_msk(self) -> datetime:
+        if self._today is not None:
+            return datetime(self._today.year, self._today.month, self._today.day, 18, tzinfo=_MSK)
+        return datetime.now(_MSK)
+
     def _window(self, sprint_raw: dict[str, Any]) -> tuple[date, date] | None:
         start = _parse_jira_datetime(sprint_raw.get("startDate"))
         end = _parse_jira_datetime(sprint_raw.get("completeDate")) or _parse_jira_datetime(
@@ -239,15 +246,22 @@ class SprintMetricsCollector:
                     )
                 except Exception:
                     logger.exception("sprint metrics: gitlab failed for {}", sprint.name)
+            full_end = end
+            covered_end = end
+            if sprint.state == "active":
+                end_raw = _parse_jira_datetime(sprint_raw.get("endDate"))
+                full_end = end_raw.date() if end_raw else end
+                covered_end = covered_until(self._now_msk())
             if self._planeta is not None:
                 try:
-                    absences = await asyncio.to_thread(self._planeta.absences, start, end)
+                    absences = await asyncio.to_thread(self._planeta.absences, start, full_end)
                 except Exception:
                     logger.warning("sprint metrics: planeta unavailable for {}", sprint.name)
             items = enrich(
                 metrics, window=window, details=details, period_issues=period,
                 merge_requests=mrs, absences=absences, team=self._team,
                 own_groups=self._own_groups, jira_url=self._jira_url,
+                full_end=full_end, covered_end=covered_end,
             )
             unplanned = [asdict(i) for i in items]
 
