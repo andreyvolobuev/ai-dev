@@ -109,6 +109,17 @@ def test_scope_rule() -> None:
                         details=qa, leads=("an.volobuev",), jira_url="https://j")[0]
     assert row["ok"] and row["added_by"] == "g.kostyuk"  # QA task: by design; creator when no changelog
 
+    more = {
+        "DM-4": IssueDetail("DM-4", ("analytics",), priority="Major", project="DM"),
+        "BOTS-1": IssueDetail("BOTS-1", (), priority="Blocker", project="BOTS", creator="d.boyarshin"),
+        "BOTS-2": IssueDetail("BOTS-2", (), priority="Major", project="BOTS"),
+    }
+    rows = {r["key"]: r for r in scope_changes(
+        sprint_id=7, sprint_start=start, outcomes=[_outcome(k, False) for k in more],
+        details=more, leads=("an.volobuev",), jira_url="https://j")}
+    assert rows["DM-4"]["ok"] and rows["BOTS-1"]["ok"]  # analytics exempt; BOTS: priority only
+    assert not rows["BOTS-2"]["ok"] and rows["BOTS-2"]["reasons"] == "приоритет Major"
+
 
 def test_stale_reserve_retro() -> None:
     now = _dt("2026-12-10T10:00:00")

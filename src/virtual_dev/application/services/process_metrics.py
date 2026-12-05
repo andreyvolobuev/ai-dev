@@ -39,7 +39,9 @@ URGENT_PRIORITIES = ("Blocker", "Critical")
 SUP_LABEL = "dmp-sup"
 RETRO_LABEL = "retro-action-item"
 # QA tasks enter a running sprint by design (agreed Dec 2026): not a scope violation.
-SCOPE_EXEMPT_LABELS = ("dm-qa",)
+SCOPE_EXEMPT_LABELS = ("dm-qa", "analytics")
+# BOTS has no dmp-* labels or thread rule: there only the priority is checked.
+PRIORITY_ONLY_PROJECTS = ("BOTS",)
 ACTIVE_STATUSES = ("In Progress", "In Review", "Testing")
 
 REVIEW_FIRST_RESPONSE_WD = 1.0
@@ -144,14 +146,16 @@ def scope_changes(
             when = d.created.isoformat() if d.created else ""
         reasons: list[str] = []
         exempt = any(lb in d.labels for lb in SCOPE_EXEMPT_LABELS)
+        priority_only = (d.project or o.key.split("-")[0]) in PRIORITY_ONLY_PROJECTS
         if d.priority not in URGENT_PRIORITIES:
             reasons.append(f"приоритет {d.priority or 'не указан'}")
-        if SUP_LABEL not in d.labels:
-            reasons.append("нет dmp-sup")
-        if not d.has_thread_link:
-            reasons.append("нет ссылки на тред")
-        if who and leads and who not in leads:
-            reasons.append("добавил не руководитель/техлид")
+        if not priority_only:
+            if SUP_LABEL not in d.labels:
+                reasons.append("нет dmp-sup")
+            if not d.has_thread_link:
+                reasons.append("нет ссылки на тред")
+            if who and leads and who not in leads:
+                reasons.append("добавил не руководитель/техлид")
         out.append({
             "key": o.key,
             "title": o.summary,
