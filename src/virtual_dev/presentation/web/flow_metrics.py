@@ -369,7 +369,8 @@ def build_router(factory: async_sessionmaker[AsyncSession]) -> APIRouter:
 
         out = [
             {"assignee": login, "tasks": med(past, "done_count"), "sp": med(past, "done_sp"),
-             "sp_avg": avg(past, "done_sp"), "hours": med(past, "logged_hours"), "sprints": len(past)}
+             "sp_avg": avg(past, "done_sp"), "hours": med(past, "logged_hours"),
+             "tasks_avg": avg(past, "done_count"), "hours_avg": avg(past, "logged_hours"), "sprints": len(past)}
             for login, past in hist.items()
         ]
         for r in out:
