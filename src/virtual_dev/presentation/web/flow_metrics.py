@@ -100,7 +100,23 @@ def pipeline_row(row: SprintMetricsRow) -> dict[str, Any]:
         "logged_hours": t.get("logged_hours"),
         "avail_hours": t.get("avail_hours"),
         "visible_pct": t.get("visible_pct"),
+        "invisible_hours": _invisible(t),
+        "invisible_pct": _sub100(t.get("visible_pct")),
     }
+
+
+def _invisible(d: dict[str, Any]) -> float | None:
+    avail, logged = _num(d.get("avail_hours")), _num(d.get("logged_hours")) or 0.0
+    return round(max(avail - logged, 0.0), 1) if avail else None
+
+
+def _sub100(v: Any) -> float | None:
+    v = _num(v)
+    return round(max(100.0 - v, 0.0), 1) if v is not None else None
+
+
+def visibility_status(pct: float | None) -> int | None:
+    return _status(pct, lambda x: x >= 70, lambda x: x >= 50)
 
 
 def process_row(row: SprintMetricsRow) -> dict[str, Any]:
@@ -287,6 +303,61 @@ def build_router(factory: async_sessionmaker[AsyncSession]) -> APIRouter:
         return sorted(agg.values(), key=lambda a: a["absent_days"])
 
     # ------------------------------------------------------------- people
+    @router.get("/api/flow/people/transparency")
+    async def transparency(sprint: str = "current", n: int = 6) -> list[dict[str, Any]]:
+        """Where the time went that nobody can see: available vs logged, per person.
+
+        Not a ranking: an invisible hour is work that went past the process
+        (a request in DM, help to another team) — the fix is on the board.
+        """
+        rows = await rows_sorted()
+        cur = pick(rows, sprint)
+        if cur is None:
+            return []
+        past = last_closed(rows, n, before=cur)
+        out = []
+        for d in cur.developers_json or []:
+            login = d.get("assignee")
+            if login == UNASSIGNED_LOGIN or not d.get("avail_hours"):
+                continue
+            own = [
+                _num(x.get("visible_pct")) for r in past for x in r.developers_json or []
+                if x.get("assignee") == login and _num(x.get("visible_pct")) is not None
+            ]
+            vis = _num(d.get("visible_pct"))
+            out.append({
+                "assignee": login,
+                "is_team": login == TEAM_LOGIN,
+                "sprint": _short(cur.name),
+                "avail_hours": d.get("avail_hours"),
+                "logged_hours": d.get("logged_hours"),
+                "invisible_hours": _invisible(d),
+                "visible_pct": vis,
+                "invisible_pct": _sub100(vis),
+                "own_median_pct": _median([v for v in own if v is not None]),
+                "logged_days": d.get("logged_days"),
+                "work_days": d.get("work_days"),
+                "absent_days": d.get("absent_days"),
+                "status": visibility_status(vis),
+            })
+        out.sort(key=lambda r: (r["is_team"], r["visible_pct"] if r["visible_pct"] is not None else 999))
+        return out
+
+    @router.get("/api/flow/people/transparency/trend")
+    async def transparency_trend(n: int = 12) -> list[dict[str, Any]]:
+        """Visible % per person per sprint — one column per person for a bar chart."""
+        rows = await rows_sorted()
+        out = []
+        for r in rows[-n:]:
+            rec: dict[str, Any] = {"sprint": _short(r.name)}
+            for d in r.developers_json or []:
+                login = d.get("assignee")
+                if login in (UNASSIGNED_LOGIN,) or _num(d.get("visible_pct")) is None:
+                    continue
+                rec["Команда" if login == TEAM_LOGIN else f"@{login}"] = d.get("visible_pct")
+            out.append(rec)
+        return out
+
     @router.get("/api/flow/people/capacity")
     async def capacity(n: int = 6) -> list[dict[str, Any]]:
         rows = await rows_sorted()
@@ -463,6 +534,10 @@ def _pipeline_kpi(cur: SprintMetricsRow, prev: SprintMetricsRow | None, closed: 
     v = c["unassigned"]
     out.append(_kpi("pipeline", "План", "Задачи спринта без исполнителя", v, "шт", "0",
                     _status(v, lambda x: x == 0, lambda x: x <= 2), s))
+    v = c["visible_pct"]
+    out.append(_kpi("pipeline", "Прозрачность", "Видимое время (списано / доступно)", v, "%", "от 70%",
+                    visibility_status(v), s,
+                    f"Невидимо {c['invisible_hours']} ч: работа идёт, но мимо доски"))
     stale = len((cur.process_json or {}).get("stale") or [])
     out.append(_kpi("pipeline", "Поток", "Задачи в работе без движения > 3 раб. дней", stale, "шт", "0",
                     _status(stale, lambda x: x == 0, lambda x: x <= 3), s))
@@ -508,8 +583,8 @@ def _process_kpi(cur: SprintMetricsRow, prev: SprintMetricsRow | None) -> list[d
     out.append(_kpi("process", "Дейли", "Дней со списанием времени (в среднем на человека)", v, f"из {wd}",
                     "от 80% дней", _status(_pct(v, wd), lambda x: x >= 80, lambda x: x >= 60), s))
     v = t.get("visible_pct")
-    out.append(_kpi("process", "Дейли", "Видимое время (списано / доступно)", v, "%", "растёт к 70%",
-                    _status(v, lambda x: x >= 70, lambda x: x >= 50), s))
+    out.append(_kpi("process", "Дейли", "Видимое время (списано / доступно)", v, "%", "от 70%",
+                    visibility_status(v), s, f"Невидимо {_invisible(t)} ч на команду"))
     v = len(proc.get("stale") or [])
     out.append(_kpi("process", "Дейли", "Задачи в работе без движения > 3 раб. дней", v, "шт", "0",
                     _status(v, lambda x: x == 0, lambda x: x <= 3), s))

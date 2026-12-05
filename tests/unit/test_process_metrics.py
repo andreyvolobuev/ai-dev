@@ -146,7 +146,8 @@ class _Resp:
 
 
 class _Session:
-    headers: dict = {}
+    def __init__(self) -> None:
+        self.headers: dict = {}
 
     def get(self, url, params=None, timeout=None):
         if url.endswith("/field"):
@@ -229,3 +230,29 @@ async def test_flow_api(session_factory) -> None:
     assert cap[0]["assignee"] == "alice" and cap[0]["done_count_median"] == 3.0
     assert http.get("/api/flow/people/signals").status_code == 200
     assert http.get("/api/flow/people/summary").status_code == 200
+
+
+async def test_transparency(session_factory) -> None:
+    from virtual_dev.infrastructure.db.base import session_scope
+    from virtual_dev.infrastructure.db.models import SprintMetricsRow
+
+    async with session_scope(session_factory) as session:
+        session.add(SprintMetricsRow(
+            sprint_id=1, board_id=803, name="26 Q4 S5 (x)", state="active",
+            developers_json=[
+                {"assignee": "alice", "avail_hours": 60, "logged_hours": 15, "visible_pct": 25.0,
+                 "logged_days": 3, "work_days": 10},
+                {"assignee": "*", "avail_hours": 60, "logged_hours": 15, "visible_pct": 25.0},
+            ],
+            issues_json=[], unplanned_json=[], process_json={}, version=3,
+        ))
+    app = FastAPI()
+    app.include_router(flow_metrics.build_router(session_factory))
+    http = TestClient(app)
+    rows = http.get("/api/flow/people/transparency").json()
+    assert rows[0]["assignee"] == "alice" and rows[0]["invisible_hours"] == 45.0 and rows[0]["status"] == 2
+    assert rows[-1]["is_team"]
+    trend = http.get("/api/flow/people/transparency/trend").json()
+    assert trend == [{"sprint": "26 Q4 S5", "@alice": 25.0, "Команда": 25.0}]
+    kpi = {k["metric"]: k for k in http.get("/api/flow/kpi", params={"board": "pipeline"}).json()}
+    assert kpi["Видимое время (списано / доступно)"]["status"] == 2
