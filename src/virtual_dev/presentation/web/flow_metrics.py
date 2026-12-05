@@ -28,6 +28,8 @@ from virtual_dev.infrastructure.db.base import session_scope
 from virtual_dev.infrastructure.db.models import SprintMetricsRow
 
 HOURS_PER_SP = 6.0
+# Available time is counted in 8-hour working days; 1 SP ~ one day (6 ideal hours).
+HOURS_PER_DAY = 8.0
 OK, WATCH, BAD = 0, 1, 2
 STATUS_TEXT = {OK: "норма", WATCH: "внимание", BAD: "плохо", None: "нет данных"}
 
@@ -71,7 +73,7 @@ def pipeline_row(row: SprintMetricsRow) -> dict[str, Any]:
     t = _team(row)
     proc = row.process_json or {}
     scope = proc.get("scope") or []
-    capacity_sp = (_num(t.get("sprint_avail_hours")) or 0) / HOURS_PER_SP or None
+    capacity_sp = (_num(t.get("sprint_avail_hours")) or 0) / HOURS_PER_DAY or None
     planned_count = t.get("planned_count") or 0
     return {
         "sprint_id": row.sprint_id,

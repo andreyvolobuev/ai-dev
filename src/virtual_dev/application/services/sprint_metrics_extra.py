@@ -82,7 +82,7 @@ def enrich(
     team: list[str],
     own_groups: tuple[str, ...],
     jira_url: str,
-    hours_per_day: float = 6.0,
+    hours_per_day: float = 8.0,  # a working day; 1 SP = 6 ideal hours of it
     hours_per_sp: float = 6.0,
 ) -> list[UnplannedItem]:
     start, end = window
