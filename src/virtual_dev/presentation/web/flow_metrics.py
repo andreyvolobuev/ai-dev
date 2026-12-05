@@ -92,9 +92,9 @@ def _zero(v: Any) -> int | None:
     return _status(v, lambda x: x == 0, lambda x: x <= 2)
 
 
-def _row(group: str, metric: str, value: Any, unit: str, norm: str, status: int | None,
+def _row(process: str, metric: str, value: Any, unit: str, norm: str, status: int | None,
          hint: str = "") -> dict[str, Any]:
-    return {"group": group, "metric": metric, "value": _fmt(value, unit), "norm": norm,
+    return {"process": process, "metric": metric, "value": _fmt(value, unit), "norm": norm,
             "status": status, "status_text": STATUS_TEXT.get(status), "hint": hint}
 
 
@@ -193,68 +193,90 @@ def sprint_kpi(rows: list[SprintMetricsRow], cur: SprintMetricsRow) -> list[dict
     retro = proc.get("retro") or {}
     p = pipeline_row(cur, _typical_sp(rows, idx))
     out: list[dict[str, Any]] = []
+    left = ""
+    if cur.state == "active" and cur.end_at is not None:
+        days = work_days(date.today() + timedelta(days=1), cur.end_at.date())
+        left = f"до конца {len(days)} раб. дн., "
 
+    # -- planning: the sprint promise -----------------------------------
     if cur.state == "active":
-        # A running sprint's promise is not settled yet: show it, no verdict.
-        left = ""
-        if cur.end_at is not None:
-            days = work_days(date.today() + timedelta(days=1), cur.end_at.date())
-            left = f"До конца {len(days)} раб. дн., "
         open_plan = (t.get("planned_count") or 0) - (t.get("done_planned_count") or 0)
-        row = _row("Обещание", f"Выполнение ({_short(cur.name)})", p["commitment_pct"], "%", "80–100%",
-                   None, f"{left}из плана открыто {open_plan} задач")
+        row = _row("Планирование", f"Выполнение плана спринта {_short(cur.name)}", p["commitment_pct"],
+                   "%", "80–100%", None,
+                   f"Спринт идёт: {left}из плана открыто {open_plan} задач. Итог будет после закрытия")
         row["status_text"] = "идёт"
         out.append(row)
     elif last is not None:
         v = pipeline_row(last)["commitment_pct"]
-        out.append(_row("Обещание", f"Выполнение ({_short(last.name)})", v, "%", "80–100%",
+        out.append(_row("Планирование", f"Выполнение плана спринта {_short(last.name)}", v, "%", "80–100%",
                         _status(v, lambda x: 80 <= x <= 105, lambda x: x >= 65),
-                        "Закрыто из плана на старте / план на старте"))
+                        "Главная метрика: закрыто задач из плана на старте / задач в плане на старте"))
     hist = [pipeline_row(r)["commitment_pct"] for r in closed[-HISTORY:]]
     hist = [h for h in hist if h is not None]
     if len(hist) >= 3:
         v = round(statistics.pstdev(hist), 1)
-        out.append(_row("Обещание", "Разброс выполнения", v, "п.п.", "до 10",
-                        _status(v, lambda x: x <= 10, lambda x: x <= 15), "6 последних спринтов"))
-    out.append(_row("Обещание", "План к обычному", p["load_pct"], "%", "до 110%",
+        out.append(_row("Планирование", "Разброс выполнения плана за 6 спринтов", v, "п.п.", "до 10",
+                        _status(v, lambda x: x <= 10, lambda x: x <= 15),
+                        f"Насколько выполнение скачет между спринтами. Мало = предсказуемо, даже если "
+                        f"процент низкий. Было: {', '.join(f'{h:g}%' for h in hist)}"))
+    out.append(_row("Планирование", "Взято SP к обычно закрываемым", p["load_pct"], "%", "до 110%",
                     _status(p["load_pct"], lambda x: x <= 110, lambda x: x <= 130),
-                    f"План {p['planned_sp']} SP, обычно закрываем {p['typical_sp']} SP"))
-    out.append(_row("Влёты", "В обход правила", p["scope_violations"], "шт", "0",
-                    _zero(p["scope_violations"])))
-    out.append(_row("Прозрачность", "Видно времени", p["visible_pct"], "%", "от 70%",
-                    visibility_status(p["visible_pct"], p["covered_days"]),
-                    f"Мимо доски {p['invisible_hours']} ч, учтено дней: {p['covered_days']}"))
-    out.append(_row("Поток", "Простой > 3 дн.", len(proc.get("stale") or []), "шт", "0",
-                    _status(len(proc.get("stale") or []), lambda x: x == 0, lambda x: x <= 3)))
-    out.append(_row("Планирование", "Не по DoR", t.get("dor_violations"), "шт", "0",
-                    _status(t.get("dor_violations"), lambda x: x == 0, lambda x: x <= 5)))
-    out.append(_row("Планирование", "Доля bus", t.get("bus_pct"), "%", "50% ±10",
+                    f"В плане {p['planned_sp']} SP, обычно закрываем {p['typical_sp']} SP (медиана 6 спринтов). "
+                    "Больше 100% = взяли больше, чем успеваем"))
+    out.append(_row("Планирование", "Доля SP бизнес-задач (dmp-bus)", t.get("bus_pct"), "%", "50% ±10",
                     _status(t.get("bus_pct"), lambda x: 40 <= x <= 60, lambda x: 30 <= x <= 70),
+                    f"Правило 50/30/20: мало bus = квартальные обещания бизнесу отстают. "
                     f"tech {t.get('tech_pct')}%, sup {t.get('sup_pct')}%"))
-    out.append(_row("Ревью", "Первый ответ, P75", rv.get("first_response_p75"), "дн.", "до 1",
-                    _status(rv.get("first_response_p75"), lambda x: x <= 1, lambda x: x <= 2),
-                    f"P50 {rv.get('first_response_p50')}, P90 {rv.get('first_response_p90')}"))
-    out.append(_row("Ревью", "MR > 4 дн.", rv.get("over4_count"), "шт", "0", _zero(rv.get("over4_count"))))
-    out.append(_row("Ревью", "MR без ревью", rv.get("no_review_pct"), "%", "0%",
-                    _status(rv.get("no_review_pct"), lambda x: x == 0, lambda x: x <= 10)))
-    out.append(_row("Ревью", "Ревью у одного", rv.get("top_reviewer_pct"), "%", "до 25%",
-                    _status(rv.get("top_reviewer_pct"), lambda x: x <= 25, lambda x: x <= 35),
-                    f"@{rv['top_reviewer']}" if rv.get("top_reviewer") else ""))
-    out.append(_row("Ревью", "Не по конвенции", _nonconv(rv), "%", "до 20%",
-                    _status(_nonconv(rv), lambda x: x <= 20, lambda x: x <= 50),
-                    f"Комментариев ревьюеров: {rv.get('comments')}"))
-    out.append(_row("Ревью", "Нарушения blocking", rv.get("blocking_violations"), "шт", "0",
-                    _zero(rv.get("blocking_violations")),
-                    "Закрыт не автором комментария или MR смержен с открытым blocking"))
-    out.append(_row("Ревью", "MR без задачи", t.get("mr_no_task"), "шт", "0", _zero(t.get("mr_no_task")),
-                    "Нет ключа DM/BOTS в названии или ветке"))
+    # -- running the sprint -----------------------------------------------
+    out.append(_row("Ведение спринта", "Влёты в спринт не по правилу ускоренного флоу",
+                    p["scope_violations"], "шт", "0", _zero(p["scope_violations"]),
+                    "Добавлены после старта без Blocker/Critical, dmp-sup, треда или не руководителем/техлидом"))
+    out.append(_row("Ведение спринта", "Задачи в работе без движения > 3 раб. дн.", len(proc.get("stale") or []),
+                    "шт", "0", _status(len(proc.get("stale") or []), lambda x: x == 0, lambda x: x <= 3),
+                    "In Progress / In Review / Testing без смены статуса и списания времени. Список внизу"))
+    # -- daily ------------------------------------------------------------
+    out.append(_row("Дейли", "Время, списанное в Jira, от доступного", p["visible_pct"], "%", "от 70%",
+                    visibility_status(p["visible_pct"], p["covered_days"]),
+                    f"Остальное - работа мимо доски: {p['invisible_hours']} ч. "
+                    f"Доступно = рабочие дни минус отпуск x 8 ч; учтено дней: {p['covered_days']}"))
+    # -- grooming ---------------------------------------------------------
+    out.append(_row("Груминг", "Задачи спринта не по DoR", t.get("dor_violations"), "шт", "0",
+                    _status(t.get("dor_violations"), lambda x: x == 0, lambda x: x <= 5),
+                    "Больше 6 SP, нет ровно одного dmp-*, у задач DM нет эпика или компонента. Список внизу"))
     if "external" in proc:
         v = len(proc.get("external") or [])
-        out.append(_row("Груминг", "Внешние тикеты", v, "шт", "0", _zero(v), "Фильтр 58785"))
+        out.append(_row("Груминг", "Внешние тикеты без задачи в DM", v, "шт", "0", _zero(v),
+                        "Тикеты в чужих проектах на нас без зеркальной задачи в DM (фильтр 58785)"))
+    # -- code review ------------------------------------------------------
+    out.append(_row("Код-ревью", "Время до первого ответа ревьюера (P75)", rv.get("first_response_p75"), "дн.",
+                    "до 1", _status(rv.get("first_response_p75"), lambda x: x <= 1, lambda x: x <= 2),
+                    f"75% MR получают первый комментарий или аппрув быстрее. "
+                    f"P50 {rv.get('first_response_p50')}, P90 {rv.get('first_response_p90')} раб. дн."))
+    out.append(_row("Код-ревью", "MR дольше 4 раб. дн. от создания до мержа", rv.get("over4_count"), "шт", "0",
+                    _zero(rv.get("over4_count")), "Включая ещё открытые старше 4 дней. Список внизу"))
+    out.append(_row("Код-ревью", "MR смержены без ревью", rv.get("no_review_pct"), "%", "0%",
+                    _status(rv.get("no_review_pct"), lambda x: x == 0, lambda x: x <= 10),
+                    "Ни одного комментария или аппрува от другого человека"))
+    out.append(_row("Код-ревью", "Доля ревью у самого загруженного ревьюера", rv.get("top_reviewer_pct"), "%",
+                    "до 25%", _status(rv.get("top_reviewer_pct"), lambda x: x <= 25, lambda x: x <= 35),
+                    (f"@{rv['top_reviewer']}. " if rv.get("top_reviewer") else "")
+                    + "Больше 25% = ревью держится на одном человеке"))
+    out.append(_row("Код-ревью", "Комментарии ревью не по конвенции", _nonconv(rv), "%", "до 20%",
+                    _status(_nonconv(rv), lambda x: x <= 20, lambda x: x <= 50),
+                    f"Без префикса nit / issue / question / suggestion / praise. "
+                    f"Всего комментариев ревьюеров: {rv.get('comments')}"))
+    out.append(_row("Код-ревью", "Нарушения правил blocking-комментариев", rv.get("blocking_violations"), "шт",
+                    "0", _zero(rv.get("blocking_violations")),
+                    "Blocking закрыл не его автор или MR смержен с открытым blocking"))
+    out.append(_row("Код-ревью", "MR без задачи в названии или ветке", t.get("mr_no_task"), "шт", "0",
+                    _zero(t.get("mr_no_task")), "Правило: каждый MR привязан к своей задаче DM/BOTS. Список внизу"))
+    # -- retro --------------------------------------------------------------
     if retro:
         med = retro.get("closed_sprints_median")
-        out.append(_row("Ретро", "Переехавшие", retro.get("carried"), "шт", "0", _zero(retro.get("carried")),
-                        f"Договорённость закрываем за {med} спр. (медиана)" if med else ""))
+        out.append(_row("Ретро", "Договорённости ретро, переехавшие из прошлых спринтов", retro.get("carried"),
+                        "шт", "0", _zero(retro.get("carried")),
+                        "retro-action-item, не закрытые к концу спринта"
+                        + (f". Обычно закрываем за {med:g} спр." if med else "")))
     return out
 
 
@@ -281,12 +303,7 @@ def build_router(factory: async_sessionmaker[AsyncSession]) -> APIRouter:
     async def kpi(sprint: str = "current") -> list[dict[str, Any]]:
         rows = await rows_sorted()
         cur = pick(rows, sprint)
-        out = sprint_kpi(rows, cur) if cur is not None else []
-        prev = None
-        for r in out:  # group label only on the first row of a group
-            r["section"] = r["group"] if r["group"] != prev else ""
-            prev = r["group"]
-        return out
+        return sprint_kpi(rows, cur) if cur is not None else []
 
     @router.get("/api/flow/pipeline")
     async def pipeline(n: int = 12) -> list[dict[str, Any]]:

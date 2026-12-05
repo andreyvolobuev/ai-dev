@@ -219,11 +219,12 @@ async def test_flow_api(session_factory) -> None:
     assert pipe[-1]["scope_violations"] == 1
 
     kpi = {k["metric"]: k for k in http.get("/api/flow/kpi").json()}
-    assert kpi["Выполнение (26 Q4 S6)"]["status_text"] == "идёт"  # running sprint: its own, no verdict
+    assert kpi["Выполнение плана спринта 26 Q4 S6"]["status_text"] == "идёт"  # running sprint: its own, no verdict
     closed_kpi = {k["metric"]: k for k in http.get("/api/flow/kpi", params={"sprint": "5"}).json()}
-    assert closed_kpi["Выполнение (26 Q4 S5)"]["value"] == "100%"
-    assert kpi["В обход правила"]["value"] == "1 шт" and kpi["В обход правила"]["status_text"] == "внимание"
-    assert kpi["План к обычному"]["norm"] == "до 110%"
+    assert closed_kpi["Выполнение плана спринта 26 Q4 S5"]["value"] == "100%"
+    rule = kpi["Влёты в спринт не по правилу ускоренного флоу"]
+    assert rule["value"] == "1 шт" and rule["status_text"] == "внимание" and rule["process"] == "Ведение спринта"
+    assert kpi["Взято SP к обычно закрываемым"]["norm"] == "до 110%"
 
     scope = http.get("/api/flow/list", params={"kind": "scope"}).json()
     assert [s["key"] for s in scope] == ["DM-699"]
@@ -256,4 +257,5 @@ async def test_transparency(session_factory) -> None:
     assert rows[0]["assignee"] == "alice" and rows[0]["avail"] == 60 and rows[0]["status"] == 2
     assert rows[-1]["assignee"] == "Команда"
     kpi = {k["metric"]: k for k in http.get("/api/flow/kpi").json()}
-    assert kpi["Видно времени"]["value"] == "25%" and kpi["Видно времени"]["status"] == 2
+    vis = kpi["Время, списанное в Jira, от доступного"]
+    assert vis["value"] == "25%" and vis["status"] == 2
