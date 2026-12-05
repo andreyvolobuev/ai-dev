@@ -129,7 +129,7 @@ def enrich(
     team: list[str],
     own_groups: tuple[str, ...],
     jira_url: str,
-    hours_per_day: float = 8.0,  # a working day; 1 SP = 6 ideal hours of it
+    hours_per_day: float = 6.0,  # hours a developer is expected to log per day (agreed Dec 2026)
     hours_per_sp: float = 6.0,
     full_end: date | None = None,
     covered_end: date | None = None,

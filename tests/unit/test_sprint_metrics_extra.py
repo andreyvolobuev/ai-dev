@@ -89,9 +89,9 @@ def test_time_split_by_assignee_not_author() -> None:
 def test_availability_and_visibility() -> None:
     devs, _ = _run(absences={"alice": {date(2026, 11, 17), date(2026, 11, 22)}})
     alice = devs["alice"]
-    assert (alice.work_days, alice.absent_days, alice.avail_hours) == (10, 1, 72)  # Sunday not counted; 8h days
-    assert alice.visible_pct == round(100 * 14.5 / 72, 1)
-    assert devs["bob"].avail_hours == 80 and devs[TEAM_LOGIN].avail_hours == 152
+    assert (alice.work_days, alice.absent_days, alice.avail_hours) == (10, 1, 54)  # Sunday not counted; 6h a day
+    assert alice.visible_pct == round(100 * 14.5 / 54, 1)
+    assert devs["bob"].avail_hours == 60 and devs[TEAM_LOGIN].avail_hours == 114
     assert alice.absences_known
 
 
@@ -143,7 +143,7 @@ def test_duty_task_is_its_own_bucket() -> None:
     assert alice.added_count == 1 and alice.planned_count == 1  # duty task not counted as work
     assert alice.logged_duty_h == 3.5 and alice.logged_hours == 18
     assert alice.unplanned_pct == round(100 * 4.5 / 14.5, 1)  # duty not "unplanned"
-    assert alice.sprint_avail_hours == 80 - 3.5
+    assert alice.sprint_avail_hours == 60 - 3.5
     assert not any(i.key == "DM-50" for i in items)
 
 
@@ -170,11 +170,11 @@ def test_visibility_counts_only_days_already_logged() -> None:
         jira_url="https://jira", covered_end=date(2026, 11, 18),
     )
     alice = next(d for d in m.developers if d.assignee == "alice")
-    assert (alice.work_days, alice.covered_days, alice.avail_hours) == (10, 3, 80)  # capacity: whole sprint
+    assert (alice.work_days, alice.covered_days, alice.avail_hours) == (10, 3, 60)  # capacity: whole sprint
     # worklogs dated 17, 18, 19 are the work of 16, 17, 18 (logged on the next daily)
-    assert alice.logged_covered_h == 13 and alice.visible_pct == round(100 * 13 / 24, 1)
+    assert alice.logged_covered_h == 13 and alice.visible_pct == round(100 * 13 / 18, 1)
     assert alice.logged_days == 3  # worked on 16, 17, 18
-    assert alice.covered_avail_h == 24
+    assert alice.covered_avail_h == 18
 
 
 def test_worklog_belongs_to_the_previous_working_day() -> None:

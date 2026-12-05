@@ -234,7 +234,7 @@ def sprint_kpi(rows: list[SprintMetricsRow], cur: SprintMetricsRow) -> list[dict
     out.append(_row("Дейли", "Время, списанное в Jira, от доступного", p["visible_pct"], "%", "от 70%",
                     visibility_status(p["visible_pct"], p["covered_days"]),
                     f"Остальное - работа мимо доски: {p['invisible_hours']} ч. "
-                    f"Доступно = рабочие дни минус отпуск x 8 ч; учтено дней: {p['covered_days']}"))
+                    f"Доступно = рабочие дни минус отпуск x 6 ч (норма списания в день); учтено дней: {p['covered_days']}"))
     # -- grooming ---------------------------------------------------------
     out.append(_row("Груминг", "Задачи спринта не по DoR", t.get("dor_violations"), "шт", "0",
                     _status(t.get("dor_violations"), lambda x: x == 0, lambda x: x <= 5),
