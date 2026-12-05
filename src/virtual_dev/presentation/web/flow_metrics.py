@@ -353,7 +353,7 @@ def build_router(factory: async_sessionmaker[AsyncSession]) -> APIRouter:
         hist: dict[str, list[dict[str, Any]]] = {}
         for r in closed:
             for d in r.developers_json or []:
-                if d.get("assignee") in (TEAM_LOGIN, UNASSIGNED_LOGIN):
+                if d.get("assignee") == UNASSIGNED_LOGIN:
                     continue
                 hist.setdefault(str(d.get("assignee")), []).append(d)
 
@@ -365,7 +365,10 @@ def build_router(factory: async_sessionmaker[AsyncSession]) -> APIRouter:
              "hours": med(past, "logged_hours"), "sprints": len(past)}
             for login, past in hist.items()
         ]
-        return sorted(out, key=lambda r: r["assignee"])
+        for r in out:
+            if r["assignee"] == TEAM_LOGIN:
+                r["assignee"] = "Команда"
+        return sorted(out, key=lambda r: (r["assignee"] == "Команда", r["assignee"]))
 
     @router.get("/api/flow/people/transparency")
     async def transparency(sprint: str = "current", n: int = HISTORY) -> list[dict[str, Any]]:
