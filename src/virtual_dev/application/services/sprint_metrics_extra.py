@@ -91,6 +91,24 @@ def covered_until(now_msk: datetime) -> date:
     return prev
 
 
+def worked_day(logged_on: str) -> str:
+    """The day the work was done, for a worklog dated ``logged_on``.
+
+    The team logs time on the daily, dated the day of the daily, for the
+    previous working day(s): Monday's entries are Friday's work, Friday's
+    are Wednesday and Thursday. So a worklog belongs to the working day
+    before its date.
+    """
+    try:
+        d = date.fromisoformat(logged_on[:10])
+    except ValueError:
+        return logged_on
+    d -= timedelta(days=1)
+    while not is_working_day(d):
+        d -= timedelta(days=1)
+    return d.isoformat()
+
+
 def work_days(start: date, end: date) -> list[date]:
     """Working days in [start, end] by the Russian production calendar."""
     return [
@@ -174,7 +192,7 @@ def enrich(
     for key, detail in all_issues.items():
         hours = sum(
             w.hours for w in detail.worklogs
-            if start.isoformat() <= w.day <= end.isoformat()
+            if start.isoformat() <= worked_day(w.day) <= end.isoformat()
         )
         if hours <= 0:
             continue
@@ -193,7 +211,7 @@ def enrich(
             dev.logged_hours += hours
         cov_h = sum(
             w.hours for w in detail.worklogs
-            if start.isoformat() <= w.day <= covered_end.isoformat()
+            if start.isoformat() <= worked_day(w.day) <= covered_end.isoformat()
         )
         for who in (login, TEAM_LOGIN):
             covered_logged[who] = covered_logged.get(who, 0.0) + cov_h
@@ -213,8 +231,8 @@ def enrich(
         issue = outcome.get(key)
         login = (issue.assignee if issue else detail.assignee) or UNASSIGNED_LOGIN
         for w in detail.worklogs:
-            if w.hours > 0 and w.day in day_set:
-                logged_on.setdefault(login, set()).add(w.day)
+            if w.hours > 0 and worked_day(w.day) in day_set:
+                logged_on.setdefault(login, set()).add(worked_day(w.day))
     per_person = []
     for login in team:
         dev = row(login)
@@ -309,6 +327,7 @@ def enrich(
             dev.tech_pct = round(100 * dev.tech_sp / total_kind, 1)
             dev.sup_pct = round(100 * dev.sup_sp / total_kind, 1)
         dev.logged_covered_h = round(covered_logged.get(dev.assignee, 0.0), 2)
+        dev.covered_avail_h = round(covered_avail.get(dev.assignee, 0.0), 2)
         cov = covered_avail.get(dev.assignee)
         if cov:
             dev.visible_pct = round(100 * covered_logged.get(dev.assignee, 0.0) / cov, 1)

@@ -46,7 +46,7 @@ from virtual_dev.infrastructure.db.models import SprintMetricsRow
 _MSK = timezone(timedelta(hours=3))
 
 # Bump when the computation changes: closed sprints get recomputed once.
-METRICS_VERSION = 5
+METRICS_VERSION = 6
 
 _REPORT_BUCKETS = (
     "completedIssues",
@@ -235,7 +235,9 @@ class SprintMetricsCollector:
             if self._team:
                 try:
                     period = await asyncio.to_thread(
-                        self._client.issues_with_worklogs, start.isoformat(), end.isoformat(), self._team,
+                        # Hours are logged on the next daily: look a few days past the end.
+                        self._client.issues_with_worklogs, start.isoformat(),
+                        (end + timedelta(days=5)).isoformat(), self._team,
                     )
                 except Exception:
                     logger.exception("sprint metrics: worklogs failed for {}", sprint.name)

@@ -99,14 +99,10 @@ def _row(process: str, metric: str, value: Any, unit: str, norm: str, status: in
 
 
 def _covered_avail(d: dict[str, Any]) -> float | None:
-    """Available hours on days already logged on a daily."""
-    avail, wd = _num(d.get("avail_hours")), d.get("work_days") or 0
-    cov = d.get("covered_days")
-    if avail is None or not wd:
-        return None
-    if not isinstance(cov, int):
-        return avail
-    return round(avail * cov / wd, 1)
+    """Available hours on days already logged on a daily (actual absences)."""
+    if isinstance(d.get("covered_avail_h"), (int, float)) and d.get("covered_days") is not None:
+        return float(d["covered_avail_h"])
+    return _num(d.get("avail_hours"))
 
 
 def _invisible(d: dict[str, Any]) -> float | None:

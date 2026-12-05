@@ -171,5 +171,16 @@ def test_visibility_counts_only_days_already_logged() -> None:
     )
     alice = next(d for d in m.developers if d.assignee == "alice")
     assert (alice.work_days, alice.covered_days, alice.avail_hours) == (10, 3, 80)  # capacity: whole sprint
-    assert alice.logged_covered_h == 10 and alice.visible_pct == round(100 * 10 / 24, 1)
-    assert alice.logged_days == 2
+    # worklogs dated 17, 18, 19 are the work of 16, 17, 18 (logged on the next daily)
+    assert alice.logged_covered_h == 13 and alice.visible_pct == round(100 * 13 / 24, 1)
+    assert alice.logged_days == 3  # worked on 16, 17, 18
+    assert alice.covered_avail_h == 24
+
+
+def test_worklog_belongs_to_the_previous_working_day() -> None:
+    from virtual_dev.application.services.sprint_metrics_extra import worked_day
+
+    assert worked_day("2026-12-01") == "2026-11-30"  # Tue daily logs Monday
+    assert worked_day("2026-12-04") == "2026-12-03"  # Fri daily logs Wed+Thu, counted on Thu
+    assert worked_day("2026-11-30") == "2026-11-27"  # Mon daily logs Friday (previous sprint)
+    assert worked_day("2027-01-11") == "2026-12-30"  # first daily after the holidays
