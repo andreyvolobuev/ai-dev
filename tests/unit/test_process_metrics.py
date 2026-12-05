@@ -23,6 +23,7 @@ from virtual_dev.application.services.process_metrics import (
 from virtual_dev.application.services.sprint_metrics import IssueDetail, IssueOutcome
 from virtual_dev.application.services.sprint_metrics_collector import SprintMetricsCollector
 from virtual_dev.presentation.web import flow_metrics
+from virtual_dev.presentation.web.flow_metrics import _over_estimate_text
 
 _STAT = {"statFieldId": "sp", "statFieldValue": {"value": 2}}
 
@@ -273,3 +274,10 @@ async def test_transparency(session_factory) -> None:
     kpi = {k["metric"]: k for k in http.get("/api/flow/kpi").json()}
     vis = kpi["Время, списанное в Jira, от доступного"]
     assert vis["value"] == "25%" and vis["status"] == 2
+
+
+def test_over_estimate_marker() -> None:
+    assert _over_estimate_text(5.7, 1.8) == "5.7 ▲▲ x3.2"
+    assert _over_estimate_text(4.8, 4.0) == "4.8 ▲ x1.2"
+    assert _over_estimate_text(4.0, 4.0) == "4"
+    assert _over_estimate_text(6.5, 0.0) == "6.5"  # no estimates closed: no verdict

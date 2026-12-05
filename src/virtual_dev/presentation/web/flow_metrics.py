@@ -151,6 +151,29 @@ def pipeline_row(row: SprintMetricsRow, typical_sp: float | None = None) -> dict
     }
 
 
+# Hours / 6 vs SP closed: x1.2 is worth a look, x1.5 is a lot.
+OVER_WATCH, OVER_BAD = 1.2, 1.5
+
+
+def _over_estimate_text(by_hours: float | None, sp_avg: float | None) -> str:
+    """Hours / 6 with a marker the dashboard colors: ▲ above x1.2, ▲▲ above x1.5.
+
+    No marker when the person closes almost no estimated work (< 0.5 SP):
+    the ratio means nothing there.
+    """
+    if by_hours is None:
+        return ""
+    text = f"{by_hours:g}"
+    if not sp_avg or sp_avg < 0.5:
+        return text
+    ratio = by_hours / sp_avg
+    if ratio >= OVER_BAD:
+        return f"{text} ▲▲ x{ratio:.1f}"
+    if ratio >= OVER_WATCH:
+        return f"{text} ▲ x{ratio:.1f}"
+    return text
+
+
 def _nonconv(rv: dict[str, Any]) -> float | None:
     conv = _num(rv.get("convention_pct"))
     return round(100 - conv, 1) if conv is not None else None
@@ -376,6 +399,7 @@ def build_router(factory: async_sessionmaker[AsyncSession]) -> APIRouter:
         for r in out:
             # Hours logged converted to SP (1 SP = 6 h): compare with SP closed.
             r["sp_by_hours"] = round(r["hours_avg"] / HOURS_PER_SP, 1) if r["hours_avg"] is not None else None
+            r["sp_by_hours_text"] = _over_estimate_text(r["sp_by_hours"], r["sp_avg"])
             if r["assignee"] == TEAM_LOGIN:
                 r["assignee"] = "Команда"
         return sorted(out, key=lambda r: (r["assignee"] == "Команда", r["assignee"]))
