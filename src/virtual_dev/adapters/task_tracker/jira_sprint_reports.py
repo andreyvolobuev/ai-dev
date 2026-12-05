@@ -101,7 +101,7 @@ class JiraSprintReportClient:
             "fields": ",".join([
                 "labels", "summary", "status", "project", "assignee", "priority",
                 "issuetype", "components", "resolutiondate", "worklog",
-                "description", "created",
+                "description", "created", "creator",
                 f["sprint"], f["epic"], f["sp"],
             ]),
             "expand": "changelog",
@@ -227,6 +227,7 @@ class JiraSprintReportClient:
             sprint_names=tuple(_sprint_names(raw_sprints)),
             sprint_added=tuple(sprint_added),
             created=_parse_jira_datetime(f.get("created")),
+            creator=str((f.get("creator") or {}).get("name") or ""),
             last_activity=last_activity,
             has_thread_link=bool(_THREAD_RE.search(str(f.get("description") or ""))),
         )

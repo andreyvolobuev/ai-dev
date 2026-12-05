@@ -104,6 +104,7 @@ class IssueDetail:
     # Who put the issue into which sprint and when: (sprint_id, login, ISO time).
     sprint_added: tuple[tuple[int, str, str], ...] = ()
     created: datetime | None = None
+    creator: str = ""  # who created the issue (created straight into a sprint = added by them)
     # Last change of any kind (changelog entry or worklog) — "is it moving?".
     last_activity: datetime | None = None
     # Description links a Mattermost thread (the urgency rule asks for one).

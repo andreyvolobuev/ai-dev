@@ -38,6 +38,8 @@ from virtual_dev.application.services.work_calendar import is_working_day
 URGENT_PRIORITIES = ("Blocker", "Critical")
 SUP_LABEL = "dmp-sup"
 RETRO_LABEL = "retro-action-item"
+# QA tasks enter a running sprint by design (agreed Dec 2026): not a scope violation.
+SCOPE_EXEMPT_LABELS = ("dm-qa",)
 ACTIVE_STATUSES = ("In Progress", "In Review", "Testing")
 
 REVIEW_FIRST_RESPONSE_WD = 1.0
@@ -132,8 +134,16 @@ def scope_changes(
         d = details.get(o.key, IssueDetail(key=o.key))
         added = [a for a in d.sprint_added if a[0] == sprint_id]
         after = [a for a in added if sprint_start is None or (_parse(a[2]) or sprint_start) >= sprint_start]
-        who, when = (after[-1][1], after[-1][2]) if after else ((added[-1][1], added[-1][2]) if added else ("", ""))
+        if after:
+            who, when = after[-1][1], after[-1][2]
+        elif added:
+            who, when = added[-1][1], added[-1][2]
+        else:
+            # Created straight into the sprint: Jira keeps no Sprint change for that.
+            who = d.creator
+            when = d.created.isoformat() if d.created else ""
         reasons: list[str] = []
+        exempt = any(lb in d.labels for lb in SCOPE_EXEMPT_LABELS)
         if d.priority not in URGENT_PRIORITIES:
             reasons.append(f"приоритет {d.priority or 'не указан'}")
         if SUP_LABEL not in d.labels:
@@ -153,7 +163,7 @@ def scope_changes(
             "kind": o.kind,
             "sp": o.sp_initial,
             "outcome": o.outcome,
-            "ok": not reasons,
+            "ok": exempt or not reasons,
             "reasons": ", ".join(reasons),
         })
     return out

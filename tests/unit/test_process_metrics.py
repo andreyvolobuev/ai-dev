@@ -102,6 +102,12 @@ def test_scope_rule() -> None:
         ("DM-1", True, "an.volobuev"), ("DM-2", False, "k.someone")]
     assert "добавил не руководитель" in rows[1]["reasons"]
 
+    qa = {"DM-3": IssueDetail("DM-3", ("dm-qa", "dmp-tech"), priority="Major", creator="g.kostyuk",
+                              created=_dt("2026-12-03T10:00:00"))}
+    row = scope_changes(sprint_id=7, sprint_start=start, outcomes=[_outcome("DM-3", False)],
+                        details=qa, leads=("an.volobuev",), jira_url="https://j")[0]
+    assert row["ok"] and row["added_by"] == "g.kostyuk"  # QA task: by design; creator when no changelog
+
 
 def test_stale_reserve_retro() -> None:
     now = _dt("2026-12-10T10:00:00")
