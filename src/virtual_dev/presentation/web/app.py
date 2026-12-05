@@ -39,6 +39,7 @@ from virtual_dev.infrastructure.db import (
 )
 from virtual_dev.infrastructure.db.base import session_scope
 from virtual_dev.infrastructure.db.mappers import row_to_plan
+from virtual_dev.presentation.web.flow_metrics import build_router as build_flow_metrics_router
 from virtual_dev.presentation.web.sprint_metrics import build_router as build_sprint_metrics_router
 from virtual_dev.runtime.workers import (
     AgentRunner,
@@ -384,6 +385,7 @@ def create_app(container: Container, *, start_scheduler: bool = True) -> FastAPI
     app.include_router(build_sprint_metrics_router(
         container.session_factory, templates, container.sprint_metrics_collector,
     ))
+    app.include_router(build_flow_metrics_router(container.session_factory))
 
     def _status_block() -> dict[str, object]:
         return {

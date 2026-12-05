@@ -21,6 +21,8 @@ from virtual_dev.adapters.task_tracker.jira import (
 from virtual_dev.application.services.sprint_metrics import IssueDetail, SprintRef, Worklog
 
 _SPRINT_ID_RE = re.compile(r"[\[,]id=(\d+)[,\]]")
+_SPRINT_NAME_RE = re.compile(r"[\[,]name=([^,\]]*)[,\]]")
+_THREAD_RE = re.compile(r"mm\.2gis\.one/", re.I)
 _TIMEOUT = 60
 _IN_PROGRESS = "In Progress"
 _RETURN_FROM = {"In Review", "Testing"}
@@ -99,6 +101,7 @@ class JiraSprintReportClient:
             "fields": ",".join([
                 "labels", "summary", "status", "project", "assignee", "priority",
                 "issuetype", "components", "resolutiondate", "worklog",
+                "description", "created",
                 f["sprint"], f["epic"], f["sp"],
             ]),
             "expand": "changelog",
@@ -114,6 +117,26 @@ class JiraSprintReportClient:
             data = self._search(f"key in ({','.join(chunk)})", limit=len(chunk))
             for issue in data.get("issues") or []:
                 out[issue["key"]] = self._to_detail(issue)
+        return out
+
+    def count(self, jql: str) -> int:
+        data = self._get("/rest/api/2/search", {
+            "jql": jql, "maxResults": 0, "fields": "key", "validateQuery": "false",
+        })
+        return int(data.get("total") or 0)
+
+    def search_details(self, jql: str, *, max_issues: int = 2000) -> dict[str, IssueDetail]:
+        """Every issue a JQL returns, as details (paged)."""
+        out: dict[str, IssueDetail] = {}
+        offset = 0
+        while offset < max_issues:
+            data = self._search(jql, limit=50, start=offset)
+            issues = data.get("issues") or []
+            for issue in issues:
+                out[issue["key"]] = self._to_detail(issue)
+            offset += len(issues)
+            if not issues or offset >= int(data.get("total") or 0):
+                break
         return out
 
     def issues_with_worklogs(self, start: str, end: str, logins: list[str]) -> dict[str, IssueDetail]:
@@ -153,9 +176,21 @@ class JiraSprintReportClient:
         ids = self._field_ids()
         in_progress_at: datetime | None = None
         returns = 0
+        last_activity: datetime | None = None
+        sprint_added: list[tuple[int, str, str]] = []
         histories = ((issue.get("changelog") or {}).get("histories")) or []
         for h in sorted(histories, key=lambda x: x.get("created") or ""):
+            at = _parse_jira_datetime(h.get("created"))
+            if at is not None:
+                last_activity = at
+            who = str((h.get("author") or {}).get("name") or "")
             for item in h.get("items") or []:
+                if item.get("field") == "Sprint":
+                    before = set(_id_list(item.get("from")))
+                    for sid in _id_list(item.get("to")):
+                        if sid not in before:
+                            sprint_added.append((sid, who, str(h.get("created") or "")))
+                    continue
                 if item.get("field") != "status":
                     continue
                 if item.get("toString") == _IN_PROGRESS:
@@ -165,6 +200,12 @@ class JiraSprintReportClient:
                         returns += 1
         assignee = f.get("assignee") or {}
         sp = f.get(ids["sp"])
+        worklogs = self._worklogs(issue["key"], f.get("worklog"))
+        for w in worklogs:
+            wd = _parse_jira_datetime(w.day + "T23:00:00.000+0000") if w.day else None
+            if wd is not None and (last_activity is None or wd > last_activity):
+                last_activity = wd
+        raw_sprints = f.get(ids["sprint"])
         return IssueDetail(
             key=issue["key"],
             labels=tuple(f.get("labels") or ()),
@@ -182,7 +223,12 @@ class JiraSprintReportClient:
             resolved=_parse_jira_datetime(f.get("resolutiondate")),
             in_progress_at=in_progress_at,
             returns=returns,
-            worklogs=self._worklogs(issue["key"], f.get("worklog")),
+            worklogs=worklogs,
+            sprint_names=tuple(_sprint_names(raw_sprints)),
+            sprint_added=tuple(sprint_added),
+            created=_parse_jira_datetime(f.get("created")),
+            last_activity=last_activity,
+            has_thread_link=bool(_THREAD_RE.search(str(f.get("description") or ""))),
         )
 
 
@@ -197,6 +243,27 @@ def _sprint_ids(raw: Any) -> list[int]:
             if m:
                 ids.append(int(m.group(1)))
     return ids
+
+
+def _sprint_names(raw: Any) -> list[str]:
+    names: list[str] = []
+    for item in raw or []:
+        if isinstance(item, dict):
+            names.append(str(item.get("name") or ""))
+        elif isinstance(item, str):
+            m = _SPRINT_NAME_RE.search(item)
+            names.append(m.group(1) if m else "")
+    return names
+
+
+def _id_list(raw: Any) -> list[int]:
+    """Changelog Sprint values: "123, 456" -> [123, 456]."""
+    out: list[int] = []
+    for part in str(raw or "").split(","):
+        part = part.strip()
+        if part.isdigit():
+            out.append(int(part))
+    return out
 
 
 def to_sprint_ref(raw: dict[str, Any]) -> SprintRef:

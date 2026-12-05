@@ -66,6 +66,8 @@ class MergeRequestInfo:
     created_at: str  # ISO
     state: str
     url: str
+    merged_at: str = ""  # ISO, empty if not merged
+    project_id: int = 0
 
 
 @dataclass(frozen=True)
@@ -97,6 +99,15 @@ class IssueDetail:
     # Times the issue went back from review/testing to In Progress.
     returns: int = 0
     worklogs: tuple[Worklog, ...] = ()
+    # Names of the sprints the issue is in (same order as sprint_ids).
+    sprint_names: tuple[str, ...] = ()
+    # Who put the issue into which sprint and when: (sprint_id, login, ISO time).
+    sprint_added: tuple[tuple[int, str, str], ...] = ()
+    created: datetime | None = None
+    # Last change of any kind (changelog entry or worklog) — "is it moving?".
+    last_activity: datetime | None = None
+    # Description links a Mattermost thread (the urgency rule asks for one).
+    has_thread_link: bool = False
 
 
 @dataclass
@@ -116,6 +127,8 @@ class IssueOutcome:
     sprint_goal: bool
     kind: str  # bus | tech | sup | other
     sprints_count: int
+    tool: str = ""  # component-instrument (Krusenstern, Rainbow, ... , Боты)
+    priority: str = ""
 
 
 @dataclass
@@ -181,6 +194,7 @@ class DevMetrics:
     logged_out_h: float = 0.0  # DM/BOTS issue that is not in this sprint
     logged_other_h: float = 0.0  # another team's project
     logged_duty_h: float = 0.0  # duty shift task (label dm-duty)
+    logged_days: int = 0  # working days with any time logged (the daily habit)
     visible_pct: float | None = None  # logged (duty included) / available
     sprint_avail_hours: float | None = None  # available minus duty: left for sprint work
     unplanned_pct: float | None = None  # (added + out + other) / logged
@@ -226,6 +240,26 @@ def _sp(stat: Any) -> float | None:
         return float(value)
     except (TypeError, ValueError):
         return None
+
+
+# Components that are instruments; bots components and the BOTS project
+# fold into one "Боты" group. Anything else (rnd-buh.*, DM-Common) is "".
+TOOLS = ("Krusenstern", "Rainbow", "Alertilka", "Greeder", "Analyst", "Translater", "PTS")
+BOT_COMPONENTS = ("Charles", "Kerbus", "Pandora", "Santa", "StatSearch", "Tony", "Vitto")
+BOTS_TOOL = "Боты"
+
+
+def tool_of(detail: IssueDetail) -> str:
+    if detail.project == "BOTS":
+        return BOTS_TOOL
+    for comp in detail.components:
+        if comp in TOOLS:
+            return comp
+        if comp == "Translator":
+            return "Translater"
+        if comp in BOT_COMPONENTS:
+            return BOTS_TOOL
+    return ""
 
 
 def _kind(labels: tuple[str, ...]) -> str:
@@ -289,6 +323,8 @@ def compute_sprint_metrics(
                 sprint_goal=goal_label in detail.labels,
                 kind=_kind(detail.labels),
                 sprints_count=len(team_sprint_ids),
+                tool=tool_of(detail),
+                priority=detail.priority,
             ))
 
     by_dev: dict[str, DevMetrics] = {}

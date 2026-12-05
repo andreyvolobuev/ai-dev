@@ -59,8 +59,27 @@ class GitlabActivityClient:
                         created_at=str(m.get("created_at") or ""),
                         state=str(m.get("state") or ""),
                         url=str(m.get("web_url") or ""),
+                        merged_at=str(m.get("merged_at") or ""),
+                        project_id=int(m.get("project_id") or 0),
                     ))
                 if len(items) < 100:
                     break
                 page += 1
         return out
+
+    def discussions(self, project_id: int, iid: int) -> list[dict[str, Any]]:
+        """All discussions of one MR (system notes included: approvals live there)."""
+        out: list[dict[str, Any]] = []
+        page = 1
+        while True:
+            resp = self._session.get(
+                f"{self._base}/api/v4/projects/{project_id}/merge_requests/{iid}/discussions",
+                params={"per_page": 100, "page": page},
+                timeout=_TIMEOUT,
+            )
+            resp.raise_for_status()
+            items: list[dict[str, Any]] = resp.json()
+            out.extend(items)
+            if len(items) < 100:
+                return out
+            page += 1

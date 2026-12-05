@@ -1,0 +1,406 @@
+"""Process health of the DM team: pure computations, no I/O.
+
+Each function turns already-fetched Jira/GitLab data into plain dicts the
+dashboards read. Norms are agreed with the team lead (Dec 2026):
+
+* scope change: an issue enters a running sprint only through the fast
+  flow — ``dmp-sup``, Blocker/Critical, a Mattermost thread in the
+  description, decided by the lead or the tech lead;
+* after the sprint starts every sprint issue has an assignee;
+* code review: first reviewer response within 1 working day, merge
+  within 4 working days, comments follow the team convention
+  (nit / issue / question / suggestion / praise, optional ``(blocking)``),
+  a blocking comment is resolved by its author;
+* an issue in progress moves (status change, worklog) at least every
+  3 working days;
+* retro action items (label ``retro-action-item``) are closed by the next
+  retro.
+"""
+
+from __future__ import annotations
+
+import re
+import statistics
+from collections import Counter
+from dataclasses import asdict, dataclass, field
+from datetime import UTC, date, datetime, timedelta
+from typing import Any
+
+from virtual_dev.application.services.sprint_metrics import (
+    DUTY_LABEL,
+    UNASSIGNED_LOGIN,
+    IssueDetail,
+    IssueOutcome,
+    tool_of,
+)
+
+URGENT_PRIORITIES = ("Blocker", "Critical")
+SUP_LABEL = "dmp-sup"
+RETRO_LABEL = "retro-action-item"
+ACTIVE_STATUSES = ("In Progress", "In Review", "Testing")
+
+REVIEW_FIRST_RESPONSE_WD = 1.0
+REVIEW_MERGE_WD = 4.0
+STALE_WD = 3.0
+
+_CONVENTION_RE = re.compile(
+    r"^\s*(?:\*\*)?(nit|nitpick|issue|question|suggestion|praise)\s*"
+    r"(\(\s*(non-)?blocking\s*\))?\s*(?:\*\*)?\s*:",
+    re.IGNORECASE,
+)
+
+
+# --------------------------------------------------------------- helpers
+def working_days_between(a: datetime, b: datetime) -> float:
+    """Working days (Mon-Fri, fractional) between two moments."""
+    if b <= a:
+        return 0.0
+    a = a.astimezone(UTC)
+    b = b.astimezone(UTC)
+    total = 0.0
+    day = datetime(a.year, a.month, a.day, tzinfo=UTC)
+    while day < b:
+        nxt = day + timedelta(days=1)
+        if day.weekday() < 5:
+            lo = max(a, day)
+            hi = min(b, nxt)
+            if hi > lo:
+                total += (hi - lo).total_seconds() / 86400
+        day = nxt
+    return round(total, 2)
+
+
+def _pct(part: float, whole: float) -> float | None:
+    return round(100.0 * part / whole, 1) if whole else None
+
+
+def _quantile(values: list[float], q: float) -> float | None:
+    if not values:
+        return None
+    if len(values) == 1:
+        return round(values[0], 2)
+    vs = sorted(values)
+    pos = q * (len(vs) - 1)
+    lo = int(pos)
+    hi = min(lo + 1, len(vs) - 1)
+    return round(vs[lo] + (vs[hi] - vs[lo]) * (pos - lo), 2)
+
+
+def _parse(ts: str | None) -> datetime | None:
+    if not ts:
+        return None
+    try:
+        dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+    except ValueError:
+        try:
+            dt = datetime.strptime(ts, "%Y-%m-%dT%H:%M:%S.%f%z")
+        except ValueError:
+            return None
+    return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
+
+
+def is_convention(body: str) -> bool:
+    return bool(_CONVENTION_RE.match(body or ""))
+
+
+def is_blocking(body: str) -> bool:
+    m = _CONVENTION_RE.match(body or "")
+    if not m:
+        return False
+    kind = m.group(1).lower()
+    if kind == "issue":
+        return True
+    return bool(m.group(2)) and not m.group(3)
+
+
+# ------------------------------------------------------------ scope change
+def scope_changes(
+    *,
+    sprint_id: int,
+    sprint_start: datetime | None,
+    outcomes: list[IssueOutcome],
+    details: dict[str, IssueDetail],
+    leads: tuple[str, ...],
+    jira_url: str,
+) -> list[dict[str, Any]]:
+    """Every issue that entered the running sprint, and whether the rule held."""
+    out: list[dict[str, Any]] = []
+    for o in outcomes:
+        if o.planned:
+            continue
+        d = details.get(o.key, IssueDetail(key=o.key))
+        added = [a for a in d.sprint_added if a[0] == sprint_id]
+        after = [a for a in added if sprint_start is None or (_parse(a[2]) or sprint_start) >= sprint_start]
+        who, when = (after[-1][1], after[-1][2]) if after else ((added[-1][1], added[-1][2]) if added else ("", ""))
+        reasons: list[str] = []
+        if d.priority not in URGENT_PRIORITIES:
+            reasons.append(f"приоритет {d.priority or 'не указан'}")
+        if SUP_LABEL not in d.labels:
+            reasons.append("нет dmp-sup")
+        if not d.has_thread_link:
+            reasons.append("нет ссылки на тред")
+        if who and leads and who not in leads:
+            reasons.append("добавил не руководитель/техлид")
+        out.append({
+            "key": o.key,
+            "title": o.summary,
+            "url": f"{jira_url}/browse/{o.key}",
+            "added_by": who or "?",
+            "added_at": when[:16].replace("T", " "),
+            "assignee": o.assignee,
+            "priority": d.priority,
+            "kind": o.kind,
+            "sp": o.sp_initial,
+            "outcome": o.outcome,
+            "ok": not reasons,
+            "reasons": ", ".join(reasons),
+        })
+    return out
+
+
+def unassigned_in_sprint(outcomes: list[IssueOutcome], jira_url: str) -> list[dict[str, Any]]:
+    return [
+        {"key": o.key, "title": o.summary, "url": f"{jira_url}/browse/{o.key}",
+         "status": o.status, "sp": o.sp_initial}
+        for o in outcomes
+        if o.assignee == UNASSIGNED_LOGIN and o.outcome in ("not_done", "done")
+    ]
+
+
+def stale_issues(
+    details: dict[str, IssueDetail], now: datetime, jira_url: str, limit_wd: float = STALE_WD,
+) -> list[dict[str, Any]]:
+    out = []
+    for d in details.values():
+        if d.status not in ACTIVE_STATUSES or DUTY_LABEL in d.labels:
+            continue
+        last = d.last_activity or d.in_progress_at
+        if last is None:
+            continue
+        idle = working_days_between(last, now)
+        if idle > limit_wd:
+            out.append({
+                "key": d.key, "title": d.summary, "url": f"{jira_url}/browse/{d.key}",
+                "assignee": d.assignee or UNASSIGNED_LOGIN, "status": d.status,
+                "idle_wd": round(idle, 1),
+            })
+    return sorted(out, key=lambda x: -x["idle_wd"])
+
+
+# ------------------------------------------------------------------ review
+@dataclass
+class ReviewInfo:
+    author: str
+    repo: str
+    iid: int
+    title: str
+    url: str
+    state: str
+    created_at: str
+    merged_at: str = ""
+    first_response_at: str = ""
+    first_responder: str = ""
+    reviewers: tuple[str, ...] = ()
+    comments: int = 0  # top-level comments by others
+    comments_convention: int = 0
+    blocking: int = 0
+    blocking_resolved_by_other: int = 0  # resolved by someone else than the comment author
+    blocking_open: int = 0
+    resolved_by_other: tuple[str, ...] = field(default_factory=tuple)
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+
+def review_from_notes(base: ReviewInfo, discussions: list[dict[str, Any]]) -> ReviewInfo:
+    """Fold GitLab MR discussions (with system notes) into ReviewInfo."""
+    first_at: datetime | None = None
+    first_who = ""
+    reviewers: list[str] = []
+    for disc in discussions:
+        notes = disc.get("notes") or []
+        for idx, note in enumerate(notes):
+            who = str((note.get("author") or {}).get("username") or "")
+            if not who or who == base.author:
+                continue
+            body = str(note.get("body") or "")
+            system = bool(note.get("system"))
+            if system and not body.lower().startswith("approved"):
+                continue
+            at = _parse(note.get("created_at"))
+            if at is not None and (first_at is None or at < first_at):
+                first_at, first_who = at, who
+            if who not in reviewers:
+                reviewers.append(who)
+            if system or idx != 0:
+                continue
+            base.comments += 1
+            if is_convention(body):
+                base.comments_convention += 1
+            if is_blocking(body):
+                base.blocking += 1
+                if note.get("resolved"):
+                    by = str((note.get("resolved_by") or {}).get("username") or "")
+                    if by and by != who:
+                        base.blocking_resolved_by_other += 1
+                        base.resolved_by_other = (*base.resolved_by_other, by)
+                elif note.get("resolvable", True):
+                    base.blocking_open += 1
+    base.reviewers = tuple(reviewers)
+    if first_at is not None:
+        base.first_response_at = first_at.isoformat()
+        base.first_responder = first_who
+    return base
+
+
+def review_stats(
+    reviews: list[ReviewInfo], *, now: datetime, team: list[str] | None = None,
+) -> dict[str, Any]:
+    """Sprint-level review numbers and the lists behind them."""
+    team_set = set(team or [])
+    first: list[float] = []
+    merge: list[float] = []
+    over4: list[dict[str, Any]] = []
+    no_review: list[dict[str, Any]] = []
+    waiting: list[dict[str, Any]] = []
+    blocking_viol: list[dict[str, Any]] = []
+    reviewer_count: Counter[str] = Counter()
+    comments = conv = 0
+    for r in reviews:
+        created = _parse(r.created_at)
+        if created is None:
+            continue
+        merged = _parse(r.merged_at)
+        resp = _parse(r.first_response_at)
+        for who in r.reviewers:
+            if not team_set or who in team_set:
+                reviewer_count[who] += 1
+        comments += r.comments
+        conv += r.comments_convention
+        row = {"author": r.author, "url": r.url, "title": r.title, "repo": r.repo}
+        if resp is not None:
+            first.append(working_days_between(created, resp))
+        elif r.state == "opened":
+            wait = working_days_between(created, now)
+            if wait > REVIEW_FIRST_RESPONSE_WD:
+                waiting.append({**row, "wait_wd": round(wait, 1)})
+        if merged is not None:
+            wd = working_days_between(created, merged)
+            merge.append(wd)
+            if wd > REVIEW_MERGE_WD:
+                over4.append({**row, "merge_wd": round(wd, 1)})
+            if not r.reviewers:
+                no_review.append(row)
+            if r.blocking_open:
+                blocking_viol.append({**row, "problem": f"смержен с открытыми blocking: {r.blocking_open}"})
+        elif r.state == "opened":
+            age = working_days_between(created, now)
+            if age > REVIEW_MERGE_WD:
+                over4.append({**row, "merge_wd": round(age, 1), "open": True})
+        if r.blocking_resolved_by_other:
+            blocking_viol.append({
+                **row,
+                "problem": f"blocking закрыт не автором комментария: {r.blocking_resolved_by_other}"
+                           f" ({', '.join(sorted(set(r.resolved_by_other)))})",
+            })
+    merged_n = len(merge)
+    total_reviews = sum(reviewer_count.values())
+    top = reviewer_count.most_common(1)
+    return {
+        "mr_total": len(reviews),
+        "mr_merged": merged_n,
+        "first_response_p50": _quantile(first, 0.5),
+        "first_response_p75": _quantile(first, 0.75),
+        "first_response_p90": _quantile(first, 0.9),
+        "merge_p50": _quantile(merge, 0.5),
+        "merge_p75": _quantile(merge, 0.75),
+        "merge_p90": _quantile(merge, 0.9),
+        "over4_count": len(over4),
+        "over4_pct": _pct(len([x for x in over4 if not x.get("open")]), merged_n),
+        "no_review_count": len(no_review),
+        "no_review_pct": _pct(len(no_review), merged_n),
+        "convention_pct": _pct(conv, comments),
+        "comments": comments,
+        "blocking_violations": len(blocking_viol),
+        "top_reviewer": top[0][0] if top else "",
+        "top_reviewer_pct": _pct(top[0][1], total_reviews) if top else None,
+        "reviewers": dict(reviewer_count),
+        "lists": {
+            "over4": over4,
+            "no_review": no_review,
+            "waiting": sorted(waiting, key=lambda x: -x["wait_wd"]),
+            "blocking": blocking_viol,
+        },
+    }
+
+
+# --------------------------------------------------------------- grooming
+def reserve_by_tool(
+    details: dict[str, IssueDetail],
+    *,
+    capacity_people: dict[str, float],
+    sp_per_person: float,
+    exclude_sprint_names: tuple[str, ...] = ("Bin",),
+    active_sprint_ids: set[int] | None = None,
+) -> list[dict[str, Any]]:
+    """Estimated, takeable issues outside the running sprint, per tool."""
+    active = active_sprint_ids or set()
+    sp: Counter[str] = Counter()
+    cnt: Counter[str] = Counter()
+    for d in details.values():
+        if not d.story_points or d.story_points <= 0:
+            continue
+        if any(n in exclude_sprint_names for n in d.sprint_names):
+            continue
+        if active & set(d.sprint_ids):
+            continue
+        tool = tool_of(d) or "Без инструмента"
+        sp[tool] += d.story_points
+        cnt[tool] += 1
+    rows = []
+    for tool in [*capacity_people.keys(), *(t for t in sp if t not in capacity_people)]:
+        people = capacity_people.get(tool)
+        need = people * sp_per_person if people else None
+        rows.append({
+            "tool": tool,
+            "reserve_sp": round(sp.get(tool, 0.0), 1),
+            "tasks": cnt.get(tool, 0),
+            "people": people,
+            "need_sp": need,
+            "sprints": round(sp.get(tool, 0.0) / need, 2) if need else None,
+        })
+    return rows
+
+
+# ----------------------------------------------------------------- retro
+def retro_items(
+    items: dict[str, IssueDetail], *, window: tuple[date, date], now: datetime,
+    jira_url: str, stale_days: int = 28,
+) -> dict[str, Any]:
+    start, end = window
+    created_in = closed_in = 0
+    closed_ages: list[float] = []
+    open_list = []
+    for d in items.values():
+        c = d.created
+        if c is not None and start <= c.date() <= end:
+            created_in += 1
+        if d.resolved is not None and start <= d.resolved.date() <= end:
+            closed_in += 1
+            if c is not None:
+                closed_ages.append((d.resolved - c).days)
+        if d.resolved is None and c is not None:
+            age = (now - c).days
+            open_list.append({
+                "key": d.key, "title": d.summary, "url": f"{jira_url}/browse/{d.key}",
+                "assignee": d.assignee or UNASSIGNED_LOGIN, "age_days": age,
+                "stale": age > stale_days,
+            })
+    return {
+        "created": created_in,
+        "closed": closed_in,
+        "closed_age_median": statistics.median(closed_ages) if closed_ages else None,
+        "open": len(open_list),
+        "open_stale": sum(1 for x in open_list if x["stale"]),
+        "open_list": sorted(open_list, key=lambda x: -x["age_days"]),
+    }

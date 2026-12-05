@@ -24,16 +24,27 @@ from virtual_dev.adapters.task_tracker.jira_sprint_reports import (
     JiraSprintReportClient,
     to_sprint_ref,
 )
+from virtual_dev.application.services.process_metrics import (
+    RETRO_LABEL,
+    ReviewInfo,
+    reserve_by_tool,
+    retro_items,
+    review_from_notes,
+    review_stats,
+    scope_changes,
+    stale_issues,
+    unassigned_in_sprint,
+)
 from virtual_dev.application.services.sprint_metrics import (
     MergeRequestInfo,
     compute_sprint_metrics,
 )
-from virtual_dev.application.services.sprint_metrics_extra import enrich
+from virtual_dev.application.services.sprint_metrics_extra import enrich, work_days
 from virtual_dev.infrastructure.db.base import session_scope
 from virtual_dev.infrastructure.db.models import SprintMetricsRow
 
 # Bump when the computation changes: closed sprints get recomputed once.
-METRICS_VERSION = 2
+METRICS_VERSION = 3
 
 _REPORT_BUCKETS = (
     "completedIssues",
@@ -45,6 +56,24 @@ _REPORT_BUCKETS = (
 
 class _MergeRequestSource(Protocol):
     def merge_requests(self, authors: list[str], start: str, end: str) -> list[MergeRequestInfo]: ...
+
+    def discussions(self, project_id: int, iid: int) -> list[dict[str, Any]]: ...
+
+
+# People per tool whose sprint goes to that tool (for the grooming reserve).
+DEFAULT_TOOL_CAPACITY: dict[str, float] = {
+    "Krusenstern": 3, "Rainbow": 3, "Alertilka": 1, "Analyst": 1,
+    "Greeder": 1, "PTS": 1, "Translater": 1, "Боты": 1,
+}
+RESERVE_JQL = (
+    'project in (DM, BOTS) AND resolution = Unresolved AND "Story Points" > 0 '
+    'AND status != "Waiting For Response" AND created >= -270d'
+)
+UNESTIMATED_JQL = (
+    'project in (DM, BOTS) AND resolution = Unresolved AND "Story Points" is EMPTY '
+    'AND status != "Waiting For Response" AND created <= -14d AND created >= -270d'
+)
+EXTERNAL_FILTER_JQL = "filter = 58785"
 
 
 class _AbsenceSource(Protocol):
@@ -65,7 +94,15 @@ class SprintMetricsCollector:
         own_groups: tuple[str, ...] = ("sd-data-mining", "sd-bots"),
         jira_url: str = "https://jira.2gis.ru",
         today: date | None = None,
+        leads: tuple[str, ...] = ("an.volobuev", "g.golovin"),
+        tool_capacity: dict[str, float] | None = None,
+        sp_per_person: float = 6.0,
     ) -> None:
+        self._leads = leads
+        self._tool_capacity = dict(tool_capacity or DEFAULT_TOOL_CAPACITY)
+        self._sp_per_person = sp_per_person
+        self._retro: dict[str, Any] = {}
+        self._future: list[dict[str, Any]] = []
         self._client = client
         self._session_factory = session_factory
         self._board_id = board_id
@@ -141,6 +178,14 @@ class SprintMetricsCollector:
             return prev is None or prev[0] != "closed" or (prev[1] or 0) < METRICS_VERSION
 
         todo = [s for s in team_raw if needs(s)]
+        self._future = [s for s in team_raw if str(s.get("state")).lower() == "future"]
+        try:
+            self._retro = await asyncio.to_thread(
+                self._client.search_details, f'labels = "{RETRO_LABEL}"',
+            )
+        except Exception:
+            logger.exception("sprint metrics: retro items failed")
+            self._retro = {}
         computed = 0
         for sprint_raw in todo:
             try:
@@ -174,11 +219,11 @@ class SprintMetricsCollector:
         metrics = compute_sprint_metrics(sprint, report, details, team)
 
         unplanned: list[dict[str, Any]] = []
+        mrs: list[MergeRequestInfo] = []
         window = self._window(sprint_raw)
         if window is not None:
             start, end = window
             period: dict = {}
-            mrs: list[MergeRequestInfo] = []
             absences: dict[str, set[date]] | None = None
             if self._team:
                 try:
@@ -206,6 +251,12 @@ class SprintMetricsCollector:
             )
             unplanned = [asdict(i) for i in items]
 
+        process: dict[str, Any] = {}
+        try:
+            process = await self._process(sprint_raw, sprint, metrics, details, window, mrs if window else [])
+        except Exception:
+            logger.exception("sprint metrics: process part failed for {}", sprint.name)
+
         row = SprintMetricsRow(
             sprint_id=sprint.id,
             board_id=self._board_id,
@@ -217,6 +268,7 @@ class SprintMetricsCollector:
             developers_json=[d.to_dict() for d in metrics.developers],
             issues_json=[asdict(i) for i in metrics.issues],
             unplanned_json=unplanned,
+            process_json=process,
             version=METRICS_VERSION,
             computed_at=datetime.now(UTC),
         )
@@ -226,3 +278,99 @@ class SprintMetricsCollector:
             "sprint metrics: {} ({}) — {} developers, {} issues, {} findings",
             sprint.name, sprint.state, len(metrics.developers) - 1, len(metrics.issues), len(unplanned),
         )
+
+    # -- process health ---------------------------------------------------
+    async def _process(
+        self, sprint_raw: dict[str, Any], sprint: Any, metrics: Any,
+        details: dict[str, Any], window: tuple[date, date] | None,
+        mrs: list[MergeRequestInfo],
+    ) -> dict[str, Any]:
+        now = datetime.now(UTC)
+        active = sprint.state == "active"
+        out: dict[str, Any] = {
+            "scope": scope_changes(
+                sprint_id=sprint.id, sprint_start=sprint.start, outcomes=metrics.issues,
+                details=details, leads=self._leads, jira_url=self._jira_url,
+            ),
+            "unassigned": unassigned_in_sprint(metrics.issues, self._jira_url),
+        }
+        if window is not None:
+            out["retro"] = retro_items(self._retro, window=window, now=now, jira_url=self._jira_url)
+            if self._gitlab is not None and mrs:
+                out["review"] = await self._reviews(mrs, now)
+        if not active:
+            return out
+        out["stale"] = stale_issues(details, now, self._jira_url)
+        checks = {
+            "reserve": self._reserve,
+            "unestimated": lambda: self._client.count(UNESTIMATED_JQL),
+            "external": self._external,
+            "next_sprint": self._next_sprint,
+        }
+        for name, fn in checks.items():
+            try:
+                out[name] = await asyncio.to_thread(fn)
+            except Exception:
+                logger.exception("sprint metrics: {} failed", name)
+        out["snapshot_at"] = now.isoformat()
+        return out
+
+    async def _reviews(self, mrs: list[MergeRequestInfo], now: datetime) -> dict[str, Any]:
+        own = [m for m in mrs if m.repo.split("/")[0] in self._own_groups]
+        reviews: list[ReviewInfo] = []
+        for m in own:
+            base = ReviewInfo(
+                author=m.author, repo=m.repo, iid=m.iid, title=m.title, url=m.url,
+                state=m.state, created_at=m.created_at, merged_at=m.merged_at,
+            )
+            try:
+                disc = await asyncio.to_thread(self._gitlab.discussions, m.project_id, m.iid)
+            except Exception:
+                logger.warning("sprint metrics: discussions failed for {}", m.url)
+                disc = []
+            reviews.append(review_from_notes(base, disc))
+        return review_stats(reviews, now=now, team=self._team)
+
+    def _reserve(self) -> list[dict[str, Any]]:
+        found = self._client.search_details(RESERVE_JQL)
+        active_ids = {int(s["id"]) for s in self._client.board_sprints(self._board_id)
+                      if str(s.get("state")).lower() == "active"}
+        return reserve_by_tool(
+            found, capacity_people=self._tool_capacity, sp_per_person=self._sp_per_person,
+            active_sprint_ids=active_ids,
+        )
+
+    def _external(self) -> list[dict[str, Any]]:
+        found = self._client.search_details(EXTERNAL_FILTER_JQL)
+        return [
+            {"key": d.key, "title": d.summary, "url": f"{self._jira_url}/browse/{d.key}",
+             "assignee": d.assignee, "created": d.created.date().isoformat() if d.created else ""}
+            for d in found.values()
+        ]
+
+    def _next_sprint(self) -> dict[str, Any] | None:
+        if not self._future:
+            return None
+        nxt = self._future[0]
+        found = self._client.search_details(f"sprint = {int(nxt['id'])}")
+        planned: dict[str, dict[str, float]] = {}
+        for d in found.values():
+            rec = planned.setdefault(d.assignee or "-", {"count": 0, "sp": 0.0})
+            rec["count"] += 1
+            rec["sp"] += d.story_points or 0.0
+        start = _parse_jira_datetime(nxt.get("startDate"))
+        end = _parse_jira_datetime(nxt.get("endDate"))
+        days: list[date] = []
+        absent: dict[str, int] = {}
+        if start and end:
+            days = work_days(start.date(), end.date())
+            if self._planeta is not None:
+                try:
+                    abs_ = self._planeta.absences(start.date(), end.date())
+                    absent = {k: len([d for d in v if d in days]) for k, v in abs_.items()}
+                except Exception:
+                    logger.warning("sprint metrics: planeta unavailable for next sprint")
+        return {
+            "sprint_id": int(nxt["id"]), "name": str(nxt.get("name") or ""),
+            "work_days": len(days) or 10, "absent": absent, "planned": planned,
+        }

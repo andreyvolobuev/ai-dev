@@ -1,0 +1,231 @@
+"""Process health: review convention, scope-change rule, reserve, retro, flow API."""
+
+from __future__ import annotations
+
+from datetime import UTC, date, datetime
+
+from fastapi import FastAPI
+from starlette.testclient import TestClient
+
+from virtual_dev.adapters.task_tracker.jira_sprint_reports import JiraSprintReportClient
+from virtual_dev.application.services.process_metrics import (
+    ReviewInfo,
+    is_blocking,
+    is_convention,
+    reserve_by_tool,
+    retro_items,
+    review_from_notes,
+    review_stats,
+    scope_changes,
+    stale_issues,
+    working_days_between,
+)
+from virtual_dev.application.services.sprint_metrics import IssueDetail, IssueOutcome
+from virtual_dev.application.services.sprint_metrics_collector import SprintMetricsCollector
+from virtual_dev.presentation.web import flow_metrics
+
+_STAT = {"statFieldId": "sp", "statFieldValue": {"value": 2}}
+
+
+def _dt(s: str) -> datetime:
+    return datetime.fromisoformat(s).replace(tzinfo=UTC)
+
+
+def test_working_days_skip_weekend() -> None:
+    # Fri 12:00 -> Mon 12:00 = half of Fri + half of Mon
+    assert working_days_between(_dt("2026-12-04T12:00:00"), _dt("2026-12-07T12:00:00")) == 1.0
+
+
+def test_convention() -> None:
+    assert is_convention("nit: можно короче")
+    assert is_convention("question (blocking): как откатываем?")
+    assert is_convention("**suggestion**: вынести")
+    assert not is_convention("тут баг")
+    assert is_blocking("issue: деление на ноль")
+    assert is_blocking("suggestion (blocking): отдельная проверка")
+    assert not is_blocking("suggestion (non-blocking): ок")
+    assert not is_blocking("question: почему?")
+
+
+def _note(who: str, body: str, at: str, **kw) -> dict:
+    return {"author": {"username": who}, "body": body, "created_at": at, **kw}
+
+
+def test_review_from_notes_and_stats() -> None:
+    base = ReviewInfo(author="a", repo="sd-data-mining/x", iid=1, title="t", url="u",
+                      state="merged", created_at="2026-12-01T10:00:00Z",
+                      merged_at="2026-12-08T10:00:00Z")
+    disc = [
+        {"notes": [_note("a", "self note", "2026-12-01T10:05:00Z")]},
+        {"notes": [_note("b", "issue: упадём", "2026-12-02T10:00:00Z",
+                         resolvable=True, resolved=True, resolved_by={"username": "a"}),
+                   _note("a", "поправил", "2026-12-02T11:00:00Z")]},
+        {"notes": [_note("c", "просто коммент", "2026-12-03T10:00:00Z")]},
+        {"notes": [_note("b", "approved this merge request", "2026-12-04T10:00:00Z", system=True)]},
+        {"notes": [_note("b", "added 1 commit", "2026-12-01T11:00:00Z", system=True)]},
+    ]
+    r = review_from_notes(base, disc)
+    assert r.first_responder == "b" and r.reviewers == ("b", "c")
+    assert (r.comments, r.comments_convention, r.blocking, r.blocking_resolved_by_other) == (2, 1, 1, 1)
+
+    lonely = ReviewInfo(author="a", repo="r", iid=2, title="t2", url="u2", state="merged",
+                        created_at="2026-12-07T10:00:00Z", merged_at="2026-12-07T12:00:00Z")
+    waiting = ReviewInfo(author="b", repo="r", iid=3, title="t3", url="u3", state="opened",
+                         created_at="2026-12-01T10:00:00Z")
+    st = review_stats([r, lonely, waiting], now=_dt("2026-12-04T10:00:00"), team=["a", "b", "c"])
+    assert st["first_response_p50"] == 1.0
+    assert st["over4_count"] == 1 and st["no_review_count"] == 1
+    assert st["convention_pct"] == 50.0
+    assert st["blocking_violations"] == 1
+    assert st["top_reviewer"] == "b"
+    assert [w["url"] for w in st["lists"]["waiting"]] == ["u3"]
+
+
+def _outcome(key: str, planned: bool) -> IssueOutcome:
+    return IssueOutcome(key=key, summary=key, status="Open", assignee="a", assignee_name="A",
+                        sp_initial=1, sp_current=1, planned=planned, carried=False,
+                        outcome="not_done", sprint_goal=False, kind="sup", sprints_count=1)
+
+
+def test_scope_rule() -> None:
+    start = _dt("2026-11-30T05:00:00")
+    details = {
+        "DM-1": IssueDetail("DM-1", ("dmp-sup",), priority="Critical", has_thread_link=True,
+                            sprint_added=((7, "an.volobuev", "2026-12-01T10:00:00.000+0300"),)),
+        "DM-2": IssueDetail("DM-2", ("dmp-bus",), priority="Major",
+                            sprint_added=((7, "k.someone", "2026-12-02T10:00:00.000+0300"),)),
+    }
+    rows = scope_changes(sprint_id=7, sprint_start=start,
+                         outcomes=[_outcome("DM-0", True), _outcome("DM-1", False), _outcome("DM-2", False)],
+                         details=details, leads=("an.volobuev", "g.golovin"), jira_url="https://j")
+    assert [(r["key"], r["ok"], r["added_by"]) for r in rows] == [
+        ("DM-1", True, "an.volobuev"), ("DM-2", False, "k.someone")]
+    assert "добавил не руководитель" in rows[1]["reasons"]
+
+
+def test_stale_reserve_retro() -> None:
+    now = _dt("2026-12-10T10:00:00")
+    details = {
+        "DM-1": IssueDetail("DM-1", status="In Progress", last_activity=_dt("2026-12-03T10:00:00")),
+        "DM-2": IssueDetail("DM-2", status="In Progress", last_activity=_dt("2026-12-09T10:00:00")),
+    }
+    assert [s["key"] for s in stale_issues(details, now, "https://j")] == ["DM-1"]
+
+    pool = {
+        "DM-3": IssueDetail("DM-3", project="DM", components=("Rainbow",), story_points=5),
+        "DM-4": IssueDetail("DM-4", project="BOTS", story_points=2),
+        "DM-5": IssueDetail("DM-5", project="DM", components=("Rainbow",), story_points=3,
+                            sprint_names=("Bin",)),
+        "DM-6": IssueDetail("DM-6", project="DM", components=("Rainbow",), story_points=3,
+                            sprint_ids=(9,)),
+    }
+    rows = {r["tool"]: r for r in reserve_by_tool(pool, capacity_people={"Rainbow": 2, "Боты": 1},
+                                                  sp_per_person=5, active_sprint_ids={9})}
+    assert rows["Rainbow"]["reserve_sp"] == 5 and rows["Rainbow"]["sprints"] == 0.5
+    assert rows["Боты"]["sprints"] == 0.4
+
+    items = {
+        "DM-7": IssueDetail("DM-7", created=_dt("2026-12-01T10:00:00")),
+        "DM-8": IssueDetail("DM-8", created=_dt("2026-09-01T10:00:00"),
+                            resolved=_dt("2026-12-02T10:00:00")),
+        "DM-9": IssueDetail("DM-9", created=_dt("2026-06-01T10:00:00")),
+    }
+    r = retro_items(items, window=(date(2026, 11, 30), date(2026, 12, 13)), now=now, jira_url="https://j")
+    assert (r["created"], r["closed"], r["open"], r["open_stale"]) == (1, 1, 2, 1)
+
+
+class _Resp:
+    def __init__(self, data):
+        self._d = data
+
+    def raise_for_status(self):
+        pass
+
+    def json(self):
+        return self._d
+
+
+class _Session:
+    headers: dict = {}
+
+    def get(self, url, params=None, timeout=None):
+        if url.endswith("/field"):
+            return _Resp([])
+        return _Resp({"issues": [{
+            "key": "DM-1",
+            "fields": {"labels": [], "description": "см https://mm.2gis.one/x/pl/abc",
+                       "created": "2026-11-01T10:00:00.000+0300",
+                       "customfield_12142": ["com...Sprint@1[id=7,rapidViewId=803,state=ACTIVE,name=26 Q4 S5 (30.11 - 13.12),startDate=x]"],
+                       "worklog": {"total": 0, "worklogs": []}},
+            "changelog": {"histories": [{
+                "created": "2026-12-01T10:00:00.000+0300", "author": {"name": "g.golovin"},
+                "items": [{"field": "Sprint", "from": "5", "to": "5, 7"}],
+            }]},
+        }], "total": 1})
+
+
+def test_adapter_parses_who_added_to_sprint() -> None:
+    client = JiraSprintReportClient(url="https://j", session=_Session())
+    d = client.issue_details(["DM-1"])["DM-1"]
+    assert d.sprint_added == ((7, "g.golovin", "2026-12-01T10:00:00.000+0300"),)
+    assert d.has_thread_link and d.sprint_names == ("26 Q4 S5 (30.11 - 13.12)",)
+    assert d.last_activity is not None
+
+
+class _FakeClient:
+    def board_sprints(self, board_id):
+        return [
+            {"id": i, "name": f"26 Q4 S{i} (x)", "state": "closed",
+             "startDate": f"2026-{7 + i // 3:02d}-{1 + (i % 3) * 9:02d}T12:00:00.000+07:00",
+             "endDate": f"2026-{7 + i // 3:02d}-{8 + (i % 3) * 9:02d}T12:00:00.000+07:00"}
+            for i in range(1, 6)
+        ] + [{"id": 6, "name": "26 Q4 S6 (x)", "state": "active",
+              "startDate": "2026-11-30T12:00:00.000+07:00", "endDate": "2026-12-13T12:00:00.000+07:00"}]
+
+    def sprint_report(self, board_id, sprint_id):
+        done = [{"key": f"DM-{sprint_id}{n}", "assignee": "alice", "assigneeName": "Alice",
+                 "estimateStatistic": _STAT, "currentEstimateStatistic": _STAT} for n in range(sprint_id)]
+        return {"completedIssues": done,
+                "issuesNotCompletedInCurrentSprint": [
+                    {"key": f"DM-{sprint_id}99", "assignee": None, "estimateStatistic": _STAT}],
+                "issueKeysAddedDuringSprint": {f"DM-{sprint_id}99": True}}
+
+    def issue_details(self, keys):
+        return {k: IssueDetail(k, ("dmp-bus",), project="DM", components=("Rainbow",)) for k in keys}
+
+    def search_details(self, jql, max_issues=2000):
+        return {}
+
+    def count(self, jql):
+        return 3
+
+
+async def test_flow_api(session_factory) -> None:
+    collector = SprintMetricsCollector(client=_FakeClient(), session_factory=session_factory,
+                                       board_id=803, name_regex=r"^\d{2} Q\d S\d+ \(")
+    await collector.tick()
+    app = FastAPI()
+    app.include_router(flow_metrics.build_router(session_factory))
+    http = TestClient(app)
+
+    pipe = http.get("/api/flow/pipeline").json()
+    assert [p["sprint"] for p in pipe][-1] == "26 Q4 S6"
+    assert pipe[0]["commitment_pct"] == 100.0
+    assert pipe[-1]["scope_violations"] == 1 and pipe[-1]["unassigned"] == 1
+
+    kpi = http.get("/api/flow/kpi", params={"board": "pipeline"}).json()
+    names = {k["metric"]: k for k in kpi}
+    assert names["Влёты в обход правила"]["status"] == 1
+    assert http.get("/api/flow/kpi", params={"board": "process"}).json()
+    assert http.get("/api/flow/kpi", params={"board": "health"}).json()
+
+    scope = http.get("/api/flow/list", params={"kind": "scope"}).json()
+    assert [s["key"] for s in scope] == ["DM-699"]
+
+    tools = http.get("/api/flow/health/tools").json()
+    assert tools[0]["tool"] == "Rainbow" and tools[0]["people"] == 1 and tools[0]["status"] == 2
+
+    cap = http.get("/api/flow/people/capacity").json()
+    assert cap[0]["assignee"] == "alice" and cap[0]["done_count_median"] == 3.0
+    assert http.get("/api/flow/people/signals").status_code == 200
+    assert http.get("/api/flow/people/summary").status_code == 200

@@ -156,6 +156,23 @@ def enrich(
                 detail=detail.status,
             ))
 
+    # -- daily habit: working days with any time logged ------------------
+    day_set = {d.isoformat() for d in days}
+    logged_on: dict[str, set[str]] = {}
+    for key, detail in all_issues.items():
+        issue = outcome.get(key)
+        login = (issue.assignee if issue else detail.assignee) or UNASSIGNED_LOGIN
+        for w in detail.worklogs:
+            if w.hours > 0 and w.day in day_set:
+                logged_on.setdefault(login, set()).add(w.day)
+    per_person = []
+    for login in team:
+        dev = row(login)
+        dev.logged_days = len(logged_on.get(login, set()))
+        per_person.append(dev.logged_days)
+    if per_person:
+        team_row.logged_days = round(sum(per_person) / len(per_person))
+
     # -- estimate overrun, cycle time, returns, process -------------------
     cycles: dict[str, list[float]] = {}
     for issue in metrics.issues:
