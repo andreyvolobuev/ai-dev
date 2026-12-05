@@ -116,7 +116,7 @@ def visibility_status(pct: Any, covered_days: Any = None) -> int | None:
     """No verdict until at least 3 days of the sprint are logged."""
     if isinstance(covered_days, int) and covered_days < 3:
         return None
-    return _status(pct, lambda x: x >= 70, lambda x: x >= 50)
+    return _status(pct, lambda x: x >= 80, lambda x: x >= 60)
 
 
 def _typical_sp(rows: list[SprintMetricsRow], idx: int) -> float | None:
@@ -231,7 +231,7 @@ def sprint_kpi(rows: list[SprintMetricsRow], cur: SprintMetricsRow) -> list[dict
                     "шт", "0", _status(len(proc.get("stale") or []), lambda x: x == 0, lambda x: x <= 3),
                     "In Progress / In Review / Testing без смены статуса и списания времени. Список внизу"))
     # -- daily ------------------------------------------------------------
-    out.append(_row("Дейли", "Время, списанное в Jira, от доступного", p["visible_pct"], "%", "от 70%",
+    out.append(_row("Дейли", "Время, списанное в Jira, от доступного", p["visible_pct"], "%", "от 80%",
                     visibility_status(p["visible_pct"], p["covered_days"]),
                     f"Остальное - работа мимо доски: {p['invisible_hours']} ч. "
                     f"Доступно = рабочие дни минус отпуск x 6 ч (норма списания в день); учтено дней: {p['covered_days']}"))
