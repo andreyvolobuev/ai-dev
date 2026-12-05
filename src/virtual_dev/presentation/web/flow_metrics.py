@@ -302,6 +302,35 @@ def sprint_kpi(rows: list[SprintMetricsRow], cur: SprintMetricsRow) -> list[dict
     return out
 
 
+# (chart, series, source: p = pipeline / t = process trend, field, unit)
+TREND_SERIES: list[tuple[str, str, str, str, str]] = [
+    ("Обещание", "План на старте", "p", "planned_count", "задач"),
+    ("Обещание", "Закрыто всего", "p", "done_count", "задач"),
+    ("Обещание", "Закрыто из плана", "p", "done_planned_count", "задач"),
+    ("Выполнение", "Выполнение плана", "p", "commitment_pct", "%"),
+    ("Влёты", "Влетело", "p", "added_count", "задач"),
+    ("Влёты", "В обход правила", "p", "scope_violations", "задач"),
+    ("Влёты", "Убрали из спринта", "p", "removed_count", "задач"),
+    ("Объём", "План, SP", "p", "planned_sp", "SP"),
+    ("Объём", "Закрыто, SP", "p", "done_sp", "SP"),
+    ("Время", "Списано", "p", "logged_hours", "ч"),
+    ("Время", "Мимо доски", "p", "invisible_hours", "ч"),
+    ("Время", "Видно времени", "p", "visible_pct", "%"),
+    ("Ревью: скорость", "Первый ответ, P75", "t", "first_response_p75", "дн."),
+    ("Ревью: скорость", "Мерж, P75", "t", "merge_p75", "дн."),
+    ("Ревью: нарушения", "Без ревью", "t", "no_review_pct", "%"),
+    ("Ревью: нарушения", "Ревью у одного", "t", "top_reviewer_pct", "%"),
+    ("Ревью: нарушения", "MR > 4 дн.", "t", "over4_pct", "%"),
+    ("Ревью: нарушения", "Не по конвенции", "t", "nonconv_pct", "%"),
+    ("Ретро", "Новые договорённости", "t", "retro_new", "шт"),
+    ("Ретро", "Переехавшие", "t", "retro_carried", "шт"),
+    ("Ретро", "Закрытые", "t", "retro_closed", "шт"),
+    ("Баланс", "bus", "t", "bus_pct", "%"),
+    ("Баланс", "tech", "t", "tech_pct", "%"),
+    ("Баланс", "sup", "t", "sup_pct", "%"),
+]
+
+
 # ------------------------------------------------------------------ router
 def build_router(factory: async_sessionmaker[AsyncSession]) -> APIRouter:
     router = APIRouter()
@@ -337,6 +366,26 @@ def build_router(factory: async_sessionmaker[AsyncSession]) -> APIRouter:
     async def process_trend(n: int = 12) -> list[dict[str, Any]]:
         rows = await rows_sorted()
         return [process_row(r) for r in rows[-n:]]
+
+    @router.get("/api/flow/medians")
+    async def medians(n: int = HISTORY) -> list[dict[str, Any]]:
+        """Every trend series: median of the last n closed sprints (a baseline for goals)."""
+        rows = await rows_sorted()
+        idx = [i for i, r in enumerate(rows) if r.state == "closed"][-n:]
+        pipe = [pipeline_row(rows[i], _typical_sp(rows, i)) for i in idx]
+        proc = [process_row(rows[i]) for i in idx]
+        out = []
+        for chart, label, src, key, unit in TREND_SERIES:
+            data = pipe if src == "p" else proc
+            vals = [v for v in (_num(d.get(key)) for d in data) if v is not None]
+            last = _num(data[-1].get(key)) if data else None
+            out.append({
+                "chart": chart, "metric": label,
+                "median": _fmt(_median(vals), unit) if vals else "-",
+                "last": _fmt(last, unit) if last is not None else "-",
+                "last_sprint": data[-1]["sprint"] if data else "",
+            })
+        return out
 
     @router.get("/api/flow/list")
     async def lists(kind: str, sprint: str = "current") -> list[dict[str, Any]]:

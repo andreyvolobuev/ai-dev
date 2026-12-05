@@ -22,6 +22,7 @@ from virtual_dev.application.services.sprint_metrics import IssueDetail, SprintR
 
 _SPRINT_ID_RE = re.compile(r"[\[,]id=(\d+)[,\]]")
 _SPRINT_NAME_RE = re.compile(r"[\[,]name=([^,\]]*)[,\]]")
+APPROVED_LABEL = "dm-tl-approved"
 _THREAD_RE = re.compile(r"mm\.2gis\.one/", re.I)
 _TIMEOUT = 60
 _IN_PROGRESS = "In Progress"
@@ -178,6 +179,7 @@ class JiraSprintReportClient:
         returns = 0
         last_activity: datetime | None = None
         sprint_added: list[tuple[int, str, str]] = []
+        approved_by = approved_at = ""
         histories = ((issue.get("changelog") or {}).get("histories")) or []
         for h in sorted(histories, key=lambda x: x.get("created") or ""):
             at = _parse_jira_datetime(h.get("created"))
@@ -185,6 +187,12 @@ class JiraSprintReportClient:
                 last_activity = at
             who = str((h.get("author") or {}).get("name") or "")
             for item in h.get("items") or []:
+                if item.get("field") == "labels":
+                    before_l = set(str(item.get("fromString") or "").split())
+                    after_l = set(str(item.get("toString") or "").split())
+                    if APPROVED_LABEL in after_l - before_l and not approved_by:
+                        approved_by, approved_at = who, str(h.get("created") or "")
+                    continue
                 if item.get("field") == "Sprint":
                     before = set(_id_list(item.get("from")))
                     for sid in _id_list(item.get("to")):
@@ -228,6 +236,8 @@ class JiraSprintReportClient:
             sprint_added=tuple(sprint_added),
             created=_parse_jira_datetime(f.get("created")),
             creator=str((f.get("creator") or {}).get("name") or ""),
+            approved_by=approved_by,
+            approved_at=approved_at,
             last_activity=last_activity,
             has_thread_link=bool(_THREAD_RE.search(str(f.get("description") or ""))),
         )

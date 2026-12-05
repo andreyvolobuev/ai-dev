@@ -3,9 +3,9 @@
 Each function turns already-fetched Jira/GitLab data into plain dicts the
 dashboards read. Norms are agreed with the team lead (Dec 2026):
 
-* scope change: an issue enters a running sprint only through the fast
-  flow — ``dmp-sup``, Blocker/Critical, a Mattermost thread in the
-  description, decided by the lead or the tech lead;
+* scope change: an issue enters a running sprint only if it is
+  Blocker/Critical and the team lead or the tech lead put the
+  ``dm-tl-approved`` label on it (dm-qa and analytics tasks excepted);
 * after the sprint starts every sprint issue has an assignee;
 * code review: first reviewer response within 1 working day, merge
   within 4 working days, comments follow the team convention
@@ -40,8 +40,9 @@ SUP_LABEL = "dmp-sup"
 RETRO_LABEL = "retro-action-item"
 # QA tasks enter a running sprint by design (agreed Dec 2026): not a scope violation.
 SCOPE_EXEMPT_LABELS = ("dm-qa", "analytics")
-# BOTS has no dmp-* labels or thread rule: there only the priority is checked.
-PRIORITY_ONLY_PROJECTS = ("BOTS",)
+# A mid-sprint addition is legal only if urgent AND approved on the daily by the
+# team lead or the tech lead with this label (rule since Dec 2026).
+APPROVED_LABEL = "dm-tl-approved"
 ACTIVE_STATUSES = ("In Progress", "In Review", "Testing")
 
 REVIEW_FIRST_RESPONSE_WD = 1.0
@@ -146,16 +147,12 @@ def scope_changes(
             when = d.created.isoformat() if d.created else ""
         reasons: list[str] = []
         exempt = any(lb in d.labels for lb in SCOPE_EXEMPT_LABELS)
-        priority_only = (d.project or o.key.split("-")[0]) in PRIORITY_ONLY_PROJECTS
         if d.priority not in URGENT_PRIORITIES:
             reasons.append(f"приоритет {d.priority or 'не указан'}")
-        if not priority_only:
-            if SUP_LABEL not in d.labels:
-                reasons.append("нет dmp-sup")
-            if not d.has_thread_link:
-                reasons.append("нет ссылки на тред")
-            if who and leads and who not in leads:
-                reasons.append("добавил не руководитель/техлид")
+        if APPROVED_LABEL not in d.labels:
+            reasons.append(f"нет метки {APPROVED_LABEL}")
+        elif leads and d.approved_by and d.approved_by not in leads:
+            reasons.append(f"метку поставил @{d.approved_by}, а не тимлид/техлид")
         out.append({
             "key": o.key,
             "title": o.summary,

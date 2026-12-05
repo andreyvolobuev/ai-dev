@@ -91,34 +91,34 @@ def _outcome(key: str, planned: bool) -> IssueOutcome:
 def test_scope_rule() -> None:
     start = _dt("2026-11-30T05:00:00")
     details = {
-        "DM-1": IssueDetail("DM-1", ("dmp-sup",), priority="Critical", has_thread_link=True,
-                            sprint_added=((7, "an.volobuev", "2026-12-01T10:00:00.000+0300"),)),
-        "DM-2": IssueDetail("DM-2", ("dmp-bus",), priority="Major",
+        # urgent and approved on the daily by the team lead: fine
+        "DM-1": IssueDetail("DM-1", ("dmp-bus", "dm-tl-approved"), priority="Critical",
+                            approved_by="an.volobuev",
+                            sprint_added=((7, "d.kozhevnikov", "2026-12-01T10:00:00.000+0300"),)),
+        # added by a developer, not urgent, no approval
+        "DM-2": IssueDetail("DM-2", ("dmp-sup",), priority="Major", has_thread_link=True,
                             sprint_added=((7, "k.someone", "2026-12-02T10:00:00.000+0300"),)),
+        # urgent, but the developer put the label on themselves
+        "DM-3": IssueDetail("DM-3", ("dmp-sup", "dm-tl-approved"), priority="Blocker",
+                            approved_by="k.someone"),
+        # QA and analytics tasks enter the sprint by design
+        "DM-5": IssueDetail("DM-5", ("dm-qa",), priority="Major", creator="g.kostyuk",
+                            created=_dt("2026-12-03T10:00:00")),
+        "DM-6": IssueDetail("DM-6", ("analytics",), priority="Major"),
+        # BOTS follows the same rule
+        "BOTS-1": IssueDetail("BOTS-1", (), priority="Blocker", project="BOTS"),
     }
-    rows = scope_changes(sprint_id=7, sprint_start=start,
-                         outcomes=[_outcome("DM-0", True), _outcome("DM-1", False), _outcome("DM-2", False)],
-                         details=details, leads=("an.volobuev", "g.golovin"), jira_url="https://j")
-    assert [(r["key"], r["ok"], r["added_by"]) for r in rows] == [
-        ("DM-1", True, "an.volobuev"), ("DM-2", False, "k.someone")]
-    assert "добавил не руководитель" in rows[1]["reasons"]
-
-    qa = {"DM-3": IssueDetail("DM-3", ("dm-qa", "dmp-tech"), priority="Major", creator="g.kostyuk",
-                              created=_dt("2026-12-03T10:00:00"))}
-    row = scope_changes(sprint_id=7, sprint_start=start, outcomes=[_outcome("DM-3", False)],
-                        details=qa, leads=("an.volobuev",), jira_url="https://j")[0]
-    assert row["ok"] and row["added_by"] == "g.kostyuk"  # QA task: by design; creator when no changelog
-
-    more = {
-        "DM-4": IssueDetail("DM-4", ("analytics",), priority="Major", project="DM"),
-        "BOTS-1": IssueDetail("BOTS-1", (), priority="Blocker", project="BOTS", creator="d.boyarshin"),
-        "BOTS-2": IssueDetail("BOTS-2", (), priority="Major", project="BOTS"),
-    }
+    outcomes = [_outcome("DM-0", True)] + [_outcome(k, False) for k in details]
     rows = {r["key"]: r for r in scope_changes(
-        sprint_id=7, sprint_start=start, outcomes=[_outcome(k, False) for k in more],
-        details=more, leads=("an.volobuev",), jira_url="https://j")}
-    assert rows["DM-4"]["ok"] and rows["BOTS-1"]["ok"]  # analytics exempt; BOTS: priority only
-    assert not rows["BOTS-2"]["ok"] and rows["BOTS-2"]["reasons"] == "приоритет Major"
+        sprint_id=7, sprint_start=start, outcomes=outcomes, details=details,
+        leads=("an.volobuev", "g.golovin"), jira_url="https://j")}
+    assert "DM-0" not in rows
+    assert rows["DM-1"]["ok"] and rows["DM-1"]["added_by"] == "d.kozhevnikov"
+    assert rows["DM-2"]["reasons"] == "приоритет Major, нет метки dm-tl-approved"
+    assert rows["DM-3"]["reasons"] == "метку поставил @k.someone, а не тимлид/техлид"
+    assert rows["DM-5"]["ok"] and rows["DM-5"]["added_by"] == "g.kostyuk"
+    assert rows["DM-6"]["ok"]
+    assert rows["BOTS-1"]["reasons"] == "нет метки dm-tl-approved"
 
 
 def test_stale_reserve_retro() -> None:
@@ -181,7 +181,8 @@ class _Session:
                        "worklog": {"total": 0, "worklogs": []}},
             "changelog": {"histories": [{
                 "created": "2026-12-01T10:00:00.000+0300", "author": {"name": "g.golovin"},
-                "items": [{"field": "Sprint", "from": "5", "to": "5, 7"}],
+                "items": [{"field": "Sprint", "from": "5", "to": "5, 7"},
+                          {"field": "labels", "fromString": "dmp-bus", "toString": "dm-tl-approved dmp-bus"}],
             }]},
         }], "total": 1})
 
@@ -192,6 +193,7 @@ def test_adapter_parses_who_added_to_sprint() -> None:
     assert d.sprint_added == ((7, "g.golovin", "2026-12-01T10:00:00.000+0300"),)
     assert d.has_thread_link and d.sprint_names == ("26 Q4 S5 (30.11 - 13.12)",)
     assert d.last_activity is not None
+    assert d.approved_by == "g.golovin"
 
 
 class _FakeClient:
@@ -248,6 +250,9 @@ async def test_flow_api(session_factory) -> None:
     assert [s["key"] for s in scope] == ["DM-699"]
     assert http.get("/api/flow/list", params={"kind": "mr_no_task"}).json() == []
     assert http.get("/api/flow/process/trend").status_code == 200
+    med = {m["metric"]: m for m in http.get("/api/flow/medians").json()}
+    assert med["Закрыто всего"]["median"] == "3 задач" and med["Закрыто всего"]["last"] == "5 задач"
+    assert med["Закрыто всего"]["last_sprint"] == "26 Q4 S5"
 
     norm = http.get("/api/flow/people/norm").json()
     assert norm[0]["assignee"] == "alice" and norm[0]["tasks"] == 3.0
