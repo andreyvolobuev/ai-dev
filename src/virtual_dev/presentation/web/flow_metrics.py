@@ -374,6 +374,8 @@ def build_router(factory: async_sessionmaker[AsyncSession]) -> APIRouter:
             for login, past in hist.items()
         ]
         for r in out:
+            # Hours logged converted to SP (1 SP = 6 h): compare with SP closed.
+            r["sp_by_hours"] = round(r["hours_avg"] / HOURS_PER_SP, 1) if r["hours_avg"] is not None else None
             if r["assignee"] == TEAM_LOGIN:
                 r["assignee"] = "Команда"
         return sorted(out, key=lambda r: (r["assignee"] == "Команда", r["assignee"]))

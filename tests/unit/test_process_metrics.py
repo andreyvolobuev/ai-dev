@@ -242,7 +242,7 @@ async def test_flow_api(session_factory) -> None:
     assert norm[-1]["assignee"] == "Команда" and norm[-1]["tasks"] == 3.0
     people = [r for r in norm if r["assignee"] != "Команда"]
     assert round(sum(r["sp_avg"] for r in people), 1) == norm[-1]["sp_avg"] == 6.0  # averages add up
-    assert norm[-1]["tasks_avg"] == 3.0 and norm[-1]["hours_avg"] == 0.0
+    assert norm[-1]["tasks_avg"] == 3.0 and norm[-1]["hours_avg"] == 0.0 and norm[-1]["sp_by_hours"] == 0.0
     sig = {x["signal"]: x for x in http.get("/api/flow/people/signals", params={"all": "yes"}).json()}
     closes = sig["Закрывает меньше задач"]
     assert closes["recent"] == "26 Q4 S4: 4 задач, 26 Q4 S5: 5 задач" and closes["usual"] == "2 задач"
