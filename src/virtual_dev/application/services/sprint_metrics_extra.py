@@ -43,6 +43,7 @@ from virtual_dev.application.services.sprint_metrics import (
     MergeRequestInfo,
     SprintMetrics,
 )
+from virtual_dev.application.services.work_calendar import is_working_day
 
 _KEY_RE = re.compile(r"\b([A-Z][A-Z0-9]+-\d+)\b")
 _OWN_PROJECTS = ("DM", "BOTS")
@@ -74,24 +75,28 @@ def covered_until(now_msk: datetime) -> date:
     Friday, Friday logs Wednesday and Thursday. Before the daily is over
     only the previous daily counts.
     """
+    def daily(d: date) -> bool:
+        return d.weekday() in DAILY_WEEKDAYS and is_working_day(d)
+
     today = now_msk.date()
-    last = today if (today.weekday() in DAILY_WEEKDAYS and now_msk.hour >= DAILY_DONE_HOUR_MSK) else None
+    last = today if (daily(today) and now_msk.hour >= DAILY_DONE_HOUR_MSK) else None
     probe = today
     while last is None:
         probe -= timedelta(days=1)
-        if probe.weekday() in DAILY_WEEKDAYS:
+        if daily(probe):
             last = probe
     prev = last - timedelta(days=1)
-    while prev.weekday() >= 5:
+    while not is_working_day(prev):
         prev -= timedelta(days=1)
     return prev
 
 
 def work_days(start: date, end: date) -> list[date]:
+    """Working days in [start, end] by the Russian production calendar."""
     return [
         start + timedelta(days=i)
         for i in range((end - start).days + 1)
-        if (start + timedelta(days=i)).weekday() < 5
+        if is_working_day(start + timedelta(days=i))
     ]
 
 

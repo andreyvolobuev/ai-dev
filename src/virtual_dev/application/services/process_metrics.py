@@ -33,6 +33,7 @@ from virtual_dev.application.services.sprint_metrics import (
     IssueOutcome,
     tool_of,
 )
+from virtual_dev.application.services.work_calendar import is_working_day
 
 URGENT_PRIORITIES = ("Blocker", "Critical")
 SUP_LABEL = "dmp-sup"
@@ -61,7 +62,7 @@ def working_days_between(a: datetime, b: datetime) -> float:
     day = datetime(a.year, a.month, a.day, tzinfo=UTC)
     while day < b:
         nxt = day + timedelta(days=1)
-        if day.weekday() < 5:
+        if is_working_day(day.date()):
             lo = max(a, day)
             hi = min(b, nxt)
             if hi > lo:
