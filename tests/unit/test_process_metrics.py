@@ -282,3 +282,4 @@ def test_over_estimate_marker() -> None:
     assert _over_estimate_text(4.0, 4.0) == "4"
     assert _over_estimate_text(2.0, 4.0) == "2 ▼ x0.5"
     assert _over_estimate_text(6.5, 0.0) == "6.5"  # no estimates closed: no verdict
+    assert _over_estimate_text(0.0, 0.6) == "0"  # no hours logged: no verdict

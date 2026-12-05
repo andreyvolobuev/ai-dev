@@ -165,7 +165,7 @@ def _over_estimate_text(by_hours: float | None, sp_avg: float | None) -> str:
     if by_hours is None:
         return ""
     text = f"{by_hours:g}"
-    if not sp_avg or sp_avg < 0.5:
+    if not sp_avg or sp_avg < 0.5 or not by_hours:
         return text
     ratio = by_hours / sp_avg
     if ratio >= OVER_BAD:
