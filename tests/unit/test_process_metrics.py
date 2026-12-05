@@ -219,7 +219,9 @@ async def test_flow_api(session_factory) -> None:
     assert pipe[-1]["scope_violations"] == 1
 
     kpi = {k["metric"]: k for k in http.get("/api/flow/kpi").json()}
-    assert kpi["Выполнение (26 Q4 S5)"]["value"] == "100%"
+    assert kpi["Выполнение (26 Q4 S6)"]["status_text"] == "идёт"  # running sprint: its own, no verdict
+    closed_kpi = {k["metric"]: k for k in http.get("/api/flow/kpi", params={"sprint": "5"}).json()}
+    assert closed_kpi["Выполнение (26 Q4 S5)"]["value"] == "100%"
     assert kpi["В обход правила"]["value"] == "1 шт" and kpi["В обход правила"]["status_text"] == "внимание"
     assert kpi["План к обычному"]["norm"] == "до 110%"
 

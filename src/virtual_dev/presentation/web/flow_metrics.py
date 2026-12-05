@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import statistics
 from collections.abc import Callable
+from datetime import date, timedelta
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query
@@ -23,6 +24,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from virtual_dev.application.services.sprint_metrics import TEAM_LOGIN, UNASSIGNED_LOGIN
+from virtual_dev.application.services.sprint_metrics_extra import work_days
 from virtual_dev.infrastructure.db.base import session_scope
 from virtual_dev.infrastructure.db.models import SprintMetricsRow
 
@@ -192,7 +194,18 @@ def sprint_kpi(rows: list[SprintMetricsRow], cur: SprintMetricsRow) -> list[dict
     p = pipeline_row(cur, _typical_sp(rows, idx))
     out: list[dict[str, Any]] = []
 
-    if last is not None:
+    if cur.state == "active":
+        # A running sprint's promise is not settled yet: show it, no verdict.
+        left = ""
+        if cur.end_at is not None:
+            days = work_days(date.today() + timedelta(days=1), cur.end_at.date())
+            left = f"До конца {len(days)} раб. дн., "
+        open_plan = (t.get("planned_count") or 0) - (t.get("done_planned_count") or 0)
+        row = _row("Обещание", f"Выполнение ({_short(cur.name)})", p["commitment_pct"], "%", "80–100%",
+                   None, f"{left}из плана открыто {open_plan} задач")
+        row["status_text"] = "идёт"
+        out.append(row)
+    elif last is not None:
         v = pipeline_row(last)["commitment_pct"]
         out.append(_row("Обещание", f"Выполнение ({_short(last.name)})", v, "%", "80–100%",
                         _status(v, lambda x: 80 <= x <= 105, lambda x: x >= 65),
