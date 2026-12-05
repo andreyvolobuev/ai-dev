@@ -233,7 +233,11 @@ async def test_flow_api(session_factory) -> None:
 
     norm = http.get("/api/flow/people/norm").json()
     assert norm[0]["assignee"] == "alice" and norm[0]["tasks"] == 3.0
-    assert http.get("/api/flow/people/signals", params={"all": "yes"}).status_code == 200
+    sig = {x["signal"]: x for x in http.get("/api/flow/people/signals", params={"all": "yes"}).json()}
+    closes = sig["Закрывает меньше задач"]
+    assert closes["recent"] == "26 Q4 S4: 4 задач, 26 Q4 S5: 5 задач" and closes["usual"] == "2 задач"
+    assert not closes["fired"] and closes["meaning"]
+    assert http.get("/api/flow/people/signals").json() == []
 
 
 async def test_transparency(session_factory) -> None:

@@ -431,23 +431,38 @@ def build_router(factory: async_sessionmaker[AsyncSession]) -> APIRouter:
                     vals.append(v)
             return vals
 
-        specs: list[tuple[str, Callable[[dict[str, Any], SprintMetricsRow], float | None], str]] = [
-            ("Закрывает меньше", lambda d, r: _num(d.get("done_count")), "low"),
-            ("Задачи идут дольше", lambda d, r: _num(d.get("cycle_days_median")), "high"),
-            ("Время мимо доски", lambda d, r: _num(d.get("visible_pct")), "low"),
-            ("Чаще возвращают", lambda d, r: _num(d.get("returns_count")), "high"),
-            ("Меньше ревьюит", lambda d, r: float(reviews.get(r.sprint_id, {}).get(d.get("assignee"), 0)), "low"),
-            ("Работа мимо плана", lambda d, r: float((d.get("mr_no_task") or 0) + (d.get("mr_not_in_sprint") or 0))
-             + ((_num(d.get("logged_out_h")) or 0) + (_num(d.get("logged_other_h")) or 0)) / HOURS_PER_SP, "high"),
-            ("Выходит за оценку", lambda d, r: _num(d.get("overrun_pct")), "high"),
+        Spec = tuple[str, Callable[[dict[str, Any], SprintMetricsRow], float | None], str, str, str]
+        # title, value, direction, unit, what it means
+        specs: list[Spec] = [
+            ("Закрывает меньше задач", lambda d, r: _num(d.get("done_count")), "low", " задач",
+             "Закрыл меньше задач, чем обычно закрывает сам"),
+            ("Задачи идут дольше", lambda d, r: _num(d.get("cycle_days_median")), "high", " дн.",
+             "Задача дольше идёт от взятия в работу до закрытия (медиана по его задачам)"),
+            ("Меньше времени видно на доске", lambda d, r: _num(d.get("visible_pct")), "low", "%",
+             "Меньшая доля его рабочего времени списана в Jira: больше работы мимо доски"),
+            ("Чаще возвращают задачи", lambda d, r: _num(d.get("returns_count")), "high", " раз",
+             "Его задачи чаще возвращают с ревью или теста обратно в работу"),
+            ("Меньше ревьюит", lambda d, r: float(reviews.get(r.sprint_id, {}).get(d.get("assignee"), 0)),
+             "low", " MR", "Реже комментирует и аппрувит чужие MR"),
+            ("Больше работы вне плана", lambda d, r: float((d.get("mr_no_task") or 0) + (d.get("mr_not_in_sprint") or 0))
+             + ((_num(d.get("logged_out_h")) or 0) + (_num(d.get("logged_other_h")) or 0)) / HOURS_PER_SP, "high", "",
+             "Больше MR без задачи или по задачам не из спринта и времени на такие задачи (в SP)"),
+            ("Сильнее выходит за оценку", lambda d, r: _num(d.get("overrun_pct")), "high", "%",
+             "Списывает больше часов относительно оценки задач (100% = ровно по оценке)"),
         ]
+
+        def fmt(v: float, unit: str) -> str:
+            txt = f"{v:.0f}" if unit == "%" or v == int(v) else f"{v:.1f}"
+            return f"{txt}{unit}"
+
+        names = [_short(r.name) for r in recent]
         logins = sorted({
             str(d.get("assignee")) for r in recent for d in r.developers_json or []
             if d.get("assignee") not in (TEAM_LOGIN, UNASSIGNED_LOGIN)
         })
         out = []
         for login in logins:
-            for title, fn, direction in specs:
+            for title, fn, direction, unit, meaning in specs:
                 hist = series(login, base, fn)
                 now = series(login, recent, fn)
                 if len(hist) < 3 or len(now) < 2:
@@ -459,9 +474,11 @@ def build_router(factory: async_sessionmaker[AsyncSession]) -> APIRouter:
                     fired = any(v > 0 for v in now) and all(v > (hi or 0) for v in now)
                 if fired or show == "yes":
                     out.append({
-                        "assignee": login, "signal": title,
-                        "now": " → ".join(f"{v:g}" for v in now),
-                        "norm": f"{med:g} ({lo:g}–{hi:g})" if med is not None else "",
+                        "assignee": login,
+                        "signal": title,
+                        "recent": ", ".join(f"{n}: {fmt(v, unit)}" for n, v in zip(names, now, strict=False)),
+                        "usual": fmt(med, unit) if med is not None else "",
+                        "meaning": meaning,
                         "fired": fired,
                     })
         return out
