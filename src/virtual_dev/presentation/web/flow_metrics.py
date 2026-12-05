@@ -360,9 +360,16 @@ def build_router(factory: async_sessionmaker[AsyncSession]) -> APIRouter:
         def med(past: list[dict[str, Any]], name: str) -> float | None:
             return _median([v for v in (_num(p.get(name)) for p in past) if v is not None])
 
+        def avg(past: list[dict[str, Any]], name: str) -> float | None:
+            # Over all n sprints (a sprint without the person counts as 0), so the
+            # people's averages add up exactly to the team's average.
+            if not closed:
+                return None
+            return round(sum(_num(p.get(name)) or 0.0 for p in past) / len(closed), 1)
+
         out = [
             {"assignee": login, "tasks": med(past, "done_count"), "sp": med(past, "done_sp"),
-             "hours": med(past, "logged_hours"), "sprints": len(past)}
+             "sp_avg": avg(past, "done_sp"), "hours": med(past, "logged_hours"), "sprints": len(past)}
             for login, past in hist.items()
         ]
         for r in out:
