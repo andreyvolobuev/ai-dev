@@ -127,7 +127,7 @@ TILE_NAMES: list[tuple[str, str]] = [
     ("Время до первого ответа", "Первый ответ P75"),
     ("MR дольше", "MR дольше 4 дн."),
     ("MR смержены", "Смержено без 2 апрувов"),
-    ("Доля ревью", "Ревью на одном"),
+    ("Комментируют ревью", "Комментируют ревью"),
     ("Комментарии ревью", "Не по конвенции"),
     ("Нарушения правил blocking", "Blocking нарушен"),
     ("MR без задачи", "MR без задачи"),
@@ -142,6 +142,8 @@ TILE_NAMES: list[tuple[str, str]] = [
     ("Договорённости ретро", "Перенос задач ретро"),
     ("Темп спринта", "Темп спринта"),
     ("Открытые баги прода", "Открытые баги прода"),
+    ("Доля blocking", "Доля blocking"),
+    ("Пустые апрувы", "Пустые апрувы"),
 ]
 TILE_COLORS = {OK: "#73BF69", WATCH: "#FF9830", BAD: "#F2495C", None: "#6e6e6e"}
 
@@ -221,9 +223,9 @@ TILE_DIRS: list[Direction] = [
     (80, 100), (80, 100), "down", "down", "up", (1, 3), (40, 60),
     "down", "down", "down", "down", "up",
     "down", "down", "up", "down",
-    "down", "down", "down", "down", "down", "down", "down",
+    "down", "down", "down", "up", "down", "down", "down",
     "down", "up", "up", "down", "down", "down", "down", "down", "down",
-    "up", "down",
+    "up", "down", "down", "down",
 ]
 
 
@@ -488,6 +490,11 @@ def process_row(row: SprintMetricsRow) -> dict[str, Any]:
         "merge_p75": rv.get("merge_p75"),
         "no_review_pct": rv.get("no_review_pct"),
         "top_reviewer_pct": rv.get("top_reviewer_pct"),
+        "commenters": rv.get("commenters"),
+        "blocking_pct": rv.get("blocking_pct"),
+        "empty_approvals_pct": rv.get("empty_approvals_pct"),
+        "cycle_p75": rv.get("cycle_p75"),
+        "rounds_p75": rv.get("rounds_p75"),
         "over4_pct": rv.get("over4_pct"),
         "nonconv_pct": _nonconv(rv),
         "retro_new": retro.get("new"),
@@ -702,10 +709,16 @@ def sprint_kpi(rows: list[SprintMetricsRow], cur: SprintMetricsRow) -> list[dict
                     _status(rv.get("no_review_pct"), lambda x: x <= 10, lambda x: x <= 20),
                     "Командные соглашения: для мержа 2 апрува людей (AI-бот не считается). "
                     "Срочный фикс иногда мержат раньше, поэтому норма не 0"))
-    out.append(_row("Код-ревью", "Доля ревью у самого загруженного ревьюера", rv.get("top_reviewer_pct"), "%",
-                    "до 25%", _status(rv.get("top_reviewer_pct"), lambda x: x <= 25, lambda x: x <= 35),
-                    (f"@{rv['top_reviewer']}. " if rv.get("top_reviewer") else "")
-                    + "Больше 25% = ревью держится на одном человеке"))
+    out.append(_row("Код-ревью", "Комментируют ревью", rv.get("commenters"), "чел.", "от 4",
+                    _status(rv.get("commenters"), lambda x: x >= 4, lambda x: x >= 3),
+                    "Сколько людей написали 3 и больше комментариев в чужих MR за спринт (AI-бот не считается)"))
+    out.append(_row("Код-ревью", "Доля blocking в комментариях", rv.get("blocking_pct"), "%", "до 50%",
+                    _status(rv.get("blocking_pct"), lambda x: x <= 50, lambda x: x <= 70),
+                    "Blocking держит MR до решения автора комментария; по конвенции его ставят, только когда "
+                    "без правки мержить нельзя. Комментарии с 16.11.2026"))
+    out.append(_row("Код-ревью", "Пустые апрувы", rv.get("empty_approvals_pct"), "%", "до 20%",
+                    _status(rv.get("empty_approvals_pct"), lambda x: x <= 20, lambda x: x <= 35),
+                    "Апрув без единого комментария апрувера в MR больше 50 изменённых строк"))
     out.append(_row("Код-ревью", "Комментарии ревью не по конвенции", _nonconv(rv), "%", "до 20%",
                     _status(_nonconv(rv), lambda x: x <= 20, lambda x: x <= 50),
                     f"Без префикса nit / issue / question / suggestion / praise. "
@@ -814,7 +827,11 @@ TREND_SERIES: list[tuple[str, str, str, str, str]] = [
     ("Ревью: скорость", "Первый ответ, P75", "t", "first_response_p75", "дн."),
     ("Ревью: скорость", "Мерж, P75", "t", "merge_p75", "дн."),
     ("Ревью: нарушения", "Без ревью", "t", "no_review_pct", "%"),
-    ("Ревью: нарушения", "Ревью у одного", "t", "top_reviewer_pct", "%"),
+    ("Ревью: нарушения", "Доля blocking", "t", "blocking_pct", "%"),
+    ("Ревью: нарушения", "Пустые апрувы", "t", "empty_approvals_pct", "%"),
+    ("Ревью: цикл", "Цикл ревью, P75", "t", "cycle_p75", "дн."),
+    ("Ревью: цикл", "Раундов, P75", "t", "rounds_p75", ""),
+    ("Комментируют ревью", "Комментируют", "t", "commenters", "чел."),
     ("Ревью: нарушения", "MR > 4 дн.", "t", "over4_pct", "%"),
     ("Ревью: нарушения", "Не по конвенции", "t", "nonconv_pct", "%"),
     ("Ретро", "Новые договорённости", "t", "retro_new", "шт"),
@@ -906,7 +923,11 @@ MEDIAN_RULES: dict[str, tuple[str, Rule | None]] = {
     "first_response_p75": ("до 1", _range(lambda x: x <= 1, lambda x: x <= 2)),
     "merge_p75": ("до 4", _range(lambda x: x <= 4, lambda x: x <= 6)),
     "no_review_pct": ("до 10%", _range(lambda x: x <= 10, lambda x: x <= 20)),
-    "top_reviewer_pct": ("до 25%", _range(lambda x: x <= 25, lambda x: x <= 35)),
+    "blocking_pct": ("до 50%", _range(lambda x: x <= 50, lambda x: x <= 70)),
+    "empty_approvals_pct": ("до 20%", _range(lambda x: x <= 20, lambda x: x <= 35)),
+    "cycle_p75": ("до 2", _range(lambda x: x <= 2, lambda x: x <= 4)),
+    "rounds_p75": ("до 2", _range(lambda x: x <= 2, lambda x: x <= 3)),
+    "commenters": ("от 4", _range(lambda x: x >= 4, lambda x: x >= 3)),
     "over4_pct": ("0%", _range(lambda x: x == 0, lambda x: x <= 10)),
     "nonconv_pct": ("до 20%", _range(lambda x: x <= 20, lambda x: x <= 50)),
     "retro_new": ("от 1", _range(lambda x: x >= 1, lambda x: x >= 0.5)),
@@ -966,7 +987,8 @@ MEDIAN_DIRS: dict[str, Direction] = {
     "added_count": "down", "scope_violations": "down", "removed_count": "down",
     "logged_hours": "up", "invisible_hours": "down", "visible_pct": "up",
     "first_response_p75": "down", "merge_p75": "down", "no_review_pct": "down",
-    "top_reviewer_pct": "down", "over4_pct": "down", "nonconv_pct": "down",
+    "blocking_pct": "down", "empty_approvals_pct": "down", "cycle_p75": "down", "rounds_p75": "down",
+    "commenters": "up", "over4_pct": "down", "nonconv_pct": "down",
     "retro_new": "up", "retro_carried": "down", "retro_closed": "up",
     "bus_pct": (40, 60), "tech_pct": (10, 30), "sup_pct": (20, 40), "goal_pct": "up",
     "punted_todo_sp": "down", "punted_progress_sp": "down", "punted_review_sp": "down",
@@ -1131,6 +1153,8 @@ def build_router(factory: async_sessionmaker[AsyncSession]) -> APIRouter:
             "review_over4": rl.get("over4") or [],
             "review_no_review": rl.get("no_review") or [],
             "review_blocking": rl.get("blocking") or [],
+            "review_empty_approvals": rl.get("empty_approvals") or [],
+            "review_by_reviewer": rl.get("by_reviewer") or [],
             "dor": [
                 {"key": u.get("key"), "title": u.get("title"), "assignee": u.get("assignee"),
                  "detail": u.get("detail"), "url": u.get("url")}

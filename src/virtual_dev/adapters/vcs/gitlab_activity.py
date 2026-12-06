@@ -84,3 +84,18 @@ class GitlabActivityClient:
             if len(items) < 100:
                 return out
             page += 1
+
+    def diff_lines(self, project_id: int, iid: int) -> int:
+        """Added + removed lines of an MR (from its changes)."""
+        resp = self._session.get(
+            f"{self._base}/api/v4/projects/{project_id}/merge_requests/{iid}/changes",
+            params={"access_raw_diffs": "true"}, timeout=_TIMEOUT,
+        )
+        resp.raise_for_status()
+        total = 0
+        for ch in resp.json().get("changes") or []:
+            for line in str(ch.get("diff") or "").splitlines():
+                if (line.startswith("+") and not line.startswith("+++")) or (
+                        line.startswith("-") and not line.startswith("---")):
+                    total += 1
+        return total

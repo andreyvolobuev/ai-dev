@@ -60,6 +60,8 @@ CONVENTION_SINCE = datetime(2026, 11, 16, tzinfo=UTC)  # comments before the con
 # Bots that comment on MRs (AI review) are not reviewers.
 _BOT_RE = re.compile(r"(?:^|[._-])bot$|aidev", re.IGNORECASE)
 MIN_APPROVALS = 2  # team agreement: two approvals to merge
+EMPTY_APPROVAL_MIN_LINES = 50  # an approval without a word on a bigger MR is "empty"
+COMMENTER_MIN = 3  # comments in others' MRs per sprint to count as a commenting reviewer
 
 
 def is_bot(login: str) -> bool:
@@ -229,6 +231,13 @@ class ReviewInfo:
     blocking_resolved_by_other: int = 0  # resolved by someone else than the comment author
     blocking_open: int = 0
     approvals: int = 0  # distinct people (not the author, not bots) who approved
+    approvers: tuple[str, ...] = ()
+    noted_by: tuple[str, ...] = ()  # people who wrote anything in the MR (comment or reply)
+    comments_by: dict[str, int] = field(default_factory=dict)  # top-level comments per person
+    blocking_by: dict[str, int] = field(default_factory=dict)  # since the convention: blocking
+    judged_by: dict[str, int] = field(default_factory=dict)  # since the convention: all comments
+    rounds: int = 0  # review rounds: comments of reviewers, then the author pushed changes
+    diff_lines: int | None = None  # added + removed lines of the MR diff
     resolved_by_other: tuple[str, ...] = field(default_factory=tuple)
     draft: bool = False  # still a Draft: does not wait for a review
     ready_at: str = ""  # last "marked as ready": the wait for a review starts here
@@ -237,6 +246,7 @@ class ReviewInfo:
         return asdict(self)
 
 
+_PUSH_RE = re.compile(r"^added \d+ (?:new )?commits?", re.I)
 _READY_RE = re.compile(r"marked (?:this merge request )?as \*{0,2}ready", re.I)
 _DRAFT_TITLE_RE = re.compile(r"^\s*(?:\[?draft\]?:?|\(draft\)|wip:?)\s", re.I)
 
@@ -251,6 +261,8 @@ def review_from_notes(base: ReviewInfo, discussions: list[dict[str, Any]]) -> Re
     first_who = ""
     reviewers: list[str] = []
     approvers: set[str] = set()
+    noted: set[str] = set()
+    events: list[tuple[datetime, str]] = []  # (time, "review" | "push") for review rounds
     for disc in discussions:
         notes = disc.get("notes") or []
         for idx, note in enumerate(notes):
@@ -261,6 +273,10 @@ def review_from_notes(base: ReviewInfo, discussions: list[dict[str, Any]]) -> Re
                 at_ready = _parse(note.get("created_at"))
                 if at_ready is not None and (not base.ready_at or at_ready.isoformat() > base.ready_at):
                     base.ready_at = at_ready.isoformat()
+            if system and who == base.author and _PUSH_RE.search(body):
+                at_push = _parse(note.get("created_at"))
+                if at_push is not None:
+                    events.append((at_push, "push"))
             if not who or who == base.author or is_bot(who):
                 continue
             if system and body.lower().startswith("unapproved"):
@@ -275,10 +291,18 @@ def review_from_notes(base: ReviewInfo, discussions: list[dict[str, Any]]) -> Re
                 first_at, first_who = at, who
             if who not in reviewers:
                 reviewers.append(who)
+            if not system:
+                noted.add(who)
+                if at is not None:
+                    events.append((at, "review"))
             if system or idx != 0:
                 continue
+            base.comments_by[who] = base.comments_by.get(who, 0) + 1
             if at is not None and at >= CONVENTION_SINCE:
                 base.comments += 1
+                base.judged_by[who] = base.judged_by.get(who, 0) + 1
+                if is_blocking(body):
+                    base.blocking_by[who] = base.blocking_by.get(who, 0) + 1
                 if is_convention(body):
                     base.comments_convention += 1
             if is_blocking(body):
@@ -292,6 +316,16 @@ def review_from_notes(base: ReviewInfo, discussions: list[dict[str, Any]]) -> Re
                     base.blocking_open += 1
     base.reviewers = tuple(reviewers)
     base.approvals = len(approvers)
+    base.approvers = tuple(sorted(approvers))
+    base.noted_by = tuple(sorted(noted))
+    # A round: reviewers commented, then the author pushed changes.
+    pending = False
+    for _at, kind in sorted(events):
+        if kind == "review":
+            pending = True
+        elif pending:
+            base.rounds += 1
+            pending = False
     if first_at is not None:
         base.first_response_at = first_at.isoformat()
         base.first_responder = first_who
@@ -311,6 +345,13 @@ def review_stats(
     blocking_viol: list[dict[str, Any]] = []
     reviewer_count: Counter[str] = Counter()
     comments = conv = 0
+    cycle: list[float] = []
+    rounds: list[float] = []
+    comments_by: Counter[str] = Counter()
+    judged_by: Counter[str] = Counter()
+    blocking_by: Counter[str] = Counter()
+    empty: list[dict[str, Any]] = []
+    big_approvals = 0
     for r in reviews:
         created = _parse(r.created_at)
         if created is None:
@@ -326,6 +367,10 @@ def review_stats(
                 reviewer_count[who] += 1
         comments += r.comments
         conv += r.comments_convention
+        in_team = (lambda who: not team_set or who in team_set)
+        comments_by.update({k: v for k, v in r.comments_by.items() if in_team(k)})
+        judged_by.update({k: v for k, v in r.judged_by.items() if in_team(k)})
+        blocking_by.update({k: v for k, v in r.blocking_by.items() if in_team(k)})
         row = {"author": r.author, "url": r.url, "title": r.title, "repo": r.repo}
         if resp is not None:
             first.append(working_days_between(created, resp))
@@ -334,6 +379,14 @@ def review_stats(
             if wait > REVIEW_FIRST_RESPONSE_WD:
                 waiting.append({**row, "wait_wd": round(wait, 1)})
         if merged is not None:
+            if resp is not None:
+                cycle.append(working_days_between(min(resp, merged), merged))
+            rounds.append(float(r.rounds))
+            if r.diff_lines is not None and r.diff_lines > EMPTY_APPROVAL_MIN_LINES:
+                for who in r.approvers:
+                    big_approvals += 1
+                    if who not in r.noted_by:
+                        empty.append({**row, "approver": who, "lines": r.diff_lines})
             wd = working_days_between(min(since, merged), merged)
             merge.append(wd)
             if wd > REVIEW_MERGE_WD:
@@ -365,6 +418,11 @@ def review_stats(
         "merge_p50": _quantile(merge, 0.5),
         "merge_p75": _quantile(merge, 0.75),
         "merge_p90": _quantile(merge, 0.9),
+        "cycle_p75": _quantile(cycle, 0.75),
+        "rounds_p75": _quantile(rounds, 0.75),
+        "blocking_pct": _pct(sum(blocking_by.values()), sum(judged_by.values())),
+        "empty_approvals_pct": _pct(len(empty), big_approvals),
+        "commenters": sum(1 for v in comments_by.values() if v >= COMMENTER_MIN),
         "over4_count": len(over4),
         "over4_pct": _pct(len([x for x in over4 if not x.get("open")]), merged_n),
         "no_review_count": len(no_review),
@@ -380,6 +438,13 @@ def review_stats(
             "no_review": no_review,
             "waiting": sorted(waiting, key=lambda x: -x["wait_wd"]),
             "blocking": blocking_viol,
+            "empty_approvals": empty,
+            "by_reviewer": sorted(
+                ({"reviewer": who, "comments": n, "judged": judged_by.get(who, 0),
+                  "blocking": blocking_by.get(who, 0),
+                  "blocking_pct": _pct(blocking_by.get(who, 0), judged_by.get(who, 0))}
+                 for who, n in comments_by.items()),
+                key=lambda x: -x["comments"]),
         },
     }
 

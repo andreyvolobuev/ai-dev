@@ -64,7 +64,7 @@ from virtual_dev.infrastructure.db.models import SprintMetricsRow
 _MSK = timezone(timedelta(hours=3))
 
 # Bump when the computation changes: closed sprints get recomputed once.
-METRICS_VERSION = 15
+METRICS_VERSION = 16
 
 _REPORT_BUCKETS = (
     "completedIssues",
@@ -545,7 +545,13 @@ class SprintMetricsCollector:
             except Exception:
                 logger.warning("sprint metrics: discussions failed for {}", m.url)
                 disc = []
-            reviews.append(review_from_notes(base, disc))
+            info = review_from_notes(base, disc)
+            if m.merged_at and info.approvals:
+                try:
+                    info.diff_lines = await asyncio.to_thread(self._gitlab.diff_lines, m.project_id, m.iid)
+                except Exception:
+                    logger.warning("sprint metrics: diff size failed for {}", m.url)
+            reviews.append(info)
         return review_stats(reviews, now=now, team=self._team)
 
     def _reserve(self) -> list[dict[str, Any]]:

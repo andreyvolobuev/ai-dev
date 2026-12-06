@@ -429,3 +429,25 @@ def test_expected_by_queue() -> None:
     assert expected_by_queue(issues, 2) == 1  # a's 3 SP not yet, b's 1 SP done
     assert expected_by_queue(issues, 4) == 6  # a: 3, b: 1 + 2
     assert expected_by_queue(issues, 10) == 11
+
+
+def test_review_rounds_blocking_share_empty_approvals_commenters() -> None:
+    base = ReviewInfo(author="a", repo="r", iid=1, title="t", url="u", state="merged",
+                      created_at="2026-12-01T10:00:00Z", merged_at="2026-12-04T10:00:00Z")
+    disc = [
+        {"notes": [_note("k", "issue: раз", "2026-12-01T11:00:00Z")]},
+        {"notes": [_note("k", "suggestion (blocking): два", "2026-12-01T11:05:00Z")]},
+        {"notes": [_note("a", "added 1 commit", "2026-12-01T12:00:00Z", system=True)]},
+        {"notes": [_note("k", "question: три", "2026-12-02T10:00:00Z")]},
+        {"notes": [_note("a", "added 2 commits", "2026-12-02T12:00:00Z", system=True)]},
+        {"notes": [_note("k", "approved this merge request", "2026-12-03T10:00:00Z", system=True)]},
+        {"notes": [_note("m", "approved this merge request", "2026-12-03T10:01:00Z", system=True)]},
+    ]
+    r = review_from_notes(base, disc)
+    assert r.rounds == 2 and r.approvers == ("k", "m") and r.noted_by == ("k",)
+    assert r.blocking_by == {"k": 2} and r.judged_by == {"k": 3}
+    r.diff_lines = 120
+    st = review_stats([r], now=_dt("2026-12-05T10:00:00"), team=["a", "k", "m"])
+    assert st["blocking_pct"] == 66.7 and st["empty_approvals_pct"] == 50.0
+    assert st["lists"]["empty_approvals"][0]["approver"] == "m"
+    assert st["commenters"] == 1 and st["rounds_p75"] == 2.0 and st["cycle_p75"] is not None
