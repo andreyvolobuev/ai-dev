@@ -422,7 +422,8 @@ def sprint_kpi(rows: list[SprintMetricsRow], cur: SprintMetricsRow) -> list[dict
     if proc.get("krus_open") is not None:
         out.append(_row("Дежурство", "Открыто в krusenstern-prod-alerts", proc.get("krus_open"), "шт", "0",
                         duty(_zero(proc.get("krus_open"))),
-                        "Алерты за 60 дней без ✅ или 🏗. Цель процесса - пустой канал"))
+                        "Закреплённые посты канала: Алертилка держит алерт закреплённым, пока он не решён. "
+                        "Цель процесса - пустой канал"))
     if not duty_on:
         for r in out[first_duty:]:
             r["status_text"] = "не запущен"

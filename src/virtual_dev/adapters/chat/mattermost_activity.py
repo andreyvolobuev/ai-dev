@@ -87,6 +87,11 @@ class MattermostActivityClient:
                 break
         return out
 
+    def pinned_count(self, channel: str) -> int:
+        """Pinned posts in a channel: open alerts (Alertilka pins an alert until it is resolved)."""
+        cid = self.channel_id(channel)
+        return int(self._get(f"/channels/{cid}/stats").get("pinnedpost_count") or 0)
+
     def user_ids(self, usernames: list[str]) -> dict[str, str]:
         """username -> id (unknown names are skipped)."""
         if not usernames:

@@ -99,6 +99,8 @@ class _ChatHistorySource(Protocol):
 
     def users(self, ids: list[str]) -> dict[str, dict[str, Any]]: ...
 
+    def pinned_count(self, channel: str) -> int: ...
+
 
 # Where the team is asked for help, and the channels the duty watches
 # (DM process «Работа с алертами», Dec 2026). The general Krusenstern
@@ -108,8 +110,6 @@ REQUESTS_CHANNEL = "team-data-mining"
 # alert and not an answer to the customer: it is not read here.
 DUTY_CHANNELS = ("data-mining-alerts", "dm-sources-alerts", "pts-alerts", "sd-bots-alerts")
 KRUS_CHANNEL = "krusenstern-prod-alerts"
-KRUS_LOOKBACK_DAYS = 60
-KRUS_ENABLED = False
 # Keys measured only while the sprint runs: kept when the sprint closes.
 SNAPSHOT_KEYS = ("backlog", "krus_open")
 
@@ -416,7 +416,7 @@ class SprintMetricsCollector:
         except Exception:
             logger.exception("sprint metrics: backlog depth failed")
         if self._chat.get("krus") is not None:
-            out["krus_open"] = duty_metrics.open_alerts(self._chat["krus"], bot_ids=self._chat["bot_ids"])
+            out["krus_open"] = self._chat["krus"]
         out["stale"] = stale_issues(details, now, self._jira_url)
         checks = {
             "reserve": self._reserve,
@@ -451,14 +451,12 @@ class SprintMetricsCollector:
             except Exception as exc:
                 logger.warning("sprint metrics: channel {} unavailable: {}", name, exc)
                 unavailable.append(name)
-        krus: dict[str, dict[str, Any]] | None = None
-        # krusenstern-prod-alerts gets thousands of posts a day: paging its history takes
-        # half an hour, too slow for an hourly tick. Off until there is a cheaper source.
-        if KRUS_ENABLED and any(str(s.get("state")).lower() == "active" for s in todo):
+        krus: int | None = None
+        if any(str(s.get("state")).lower() == "active" for s in todo):
+            # Open alerts are pinned until resolved: one cheap call instead of paging
+            # a channel that gets thousands of posts a day.
             try:
-                krus = await asyncio.to_thread(
-                    mm.posts_since, KRUS_CHANNEL, datetime.now(UTC) - timedelta(days=KRUS_LOOKBACK_DAYS),
-                )
+                krus = await asyncio.to_thread(mm.pinned_count, KRUS_CHANNEL)
             except Exception as exc:
                 logger.warning("sprint metrics: {} unavailable: {}", KRUS_CHANNEL, exc)
         try:

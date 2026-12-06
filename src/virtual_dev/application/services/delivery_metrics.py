@@ -162,6 +162,10 @@ def bugs(
         if d.created is not None and start <= d.created < end:
             if d.resolved is not None:
                 row["fix_wd"] = _wd_between(d.created, d.resolved)
+                if kind == "prod":
+                    # Fix time of bugs that appeared in the sprint: closing an old
+                    # bug from the backlog says nothing about how fast we fix.
+                    fix_wd.append(row["fix_wd"])
             created.append(row)
             if kind == "prod":
                 prod += 1
@@ -173,8 +177,6 @@ def bugs(
         if d.resolved is not None and start <= d.resolved < end:
             closed += 1
             closed_sp += d.story_points or 0.0
-            if d.created is not None:
-                fix_wd.append(_wd_between(d.created, d.resolved))
         if d.resolved is None and d.created is not None and d.created < end:
             open_now.append({**row, "age_wd": _wd_between(d.created, min(now, end))})
     return {
