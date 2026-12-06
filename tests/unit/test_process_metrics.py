@@ -270,7 +270,7 @@ async def test_flow_api(session_factory) -> None:
     groups = http.get("/api/flow/medians", params={"chart": "Обещание"}).json()
     assert {g["chart"] for g in groups} == {"Обещание"} and groups[2]["value"] == 6.0
     assert groups[2]["name"] == "Закрыто всего, SP"
-    assert {g["status"] for g in groups} <= {0, 1, 2, 3} and groups[1]["norm"] == "норма: ≈ закрыто"
+    assert {g["status"] for g in groups} <= {0, 1, 2, 3} and groups[1]["norm"].endswith("норма: до ×1.1")
     assert kpi["Открытый техдолг (dmp-tech)"]["value"] == "1 шт"
 
     norm = http.get("/api/flow/people/norm").json()
@@ -328,8 +328,9 @@ def test_median_tiles_colour_volumes_by_ratio_and_show_trend() -> None:
     proc = [{"sprint": f"S{i}", "tech_open": v, "alerts_no_status": 5.0}
             for i, v in enumerate([10, 10, 10, 12, 13, 14])]
     t = {x["metric"]: x for x in median_tiles(pipe, proc, duty_on=False)}
-    assert t["План на старте"]["status"] == 2 and t["План на старте"]["norm"] == "норма: ≈ закрыто"
-    assert t["Закрыто всего"]["status"] == 2
+    assert t["План на старте"]["status"] == 2
+    assert t["План на старте"]["norm"] == "×2.1 от закрытого, норма: до ×1.1"
+    assert t["Закрыто всего"]["status"] == 2 and t["Закрыто всего"]["norm"] == "48% плана, норма: от 90%"
     assert t["Закрыто из плана"]["status"] == 0  # 40 of 43 closed came from the plan
     assert t["Выполнение плана"]["status"] == 2 and t["Выполнение плана"]["label"] == "44%"
     assert t["Техдолг"]["status"] == 2 and t["Техдолг"]["label"].endswith("ꜛ")  # 13 against 10

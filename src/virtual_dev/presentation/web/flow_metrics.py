@@ -667,16 +667,16 @@ def _not_growing(m: float, _med: Medians, t: Trend) -> int | None:
 
 
 MEDIAN_RULES: dict[str, tuple[str, Rule]] = {
-    "planned_sp": ("≈ закрыто", _ratio("planned_sp", "done_sp", 1.1, 1.3, upper=True)),
-    "done_sp": ("≈ план", _ratio("done_sp", "planned_sp", 0.9, 0.75)),
-    "done_planned_sp": ("≈ закрыто всего", _ratio("done_planned_sp", "done_sp", 0.9, 0.75)),
+    "planned_sp": ("до ×1.1", _ratio("planned_sp", "done_sp", 1.1, 1.3, upper=True)),
+    "done_sp": ("от 90%", _ratio("done_sp", "planned_sp", 0.9, 0.75)),
+    "done_planned_sp": ("от 90%", _ratio("done_planned_sp", "done_sp", 0.9, 0.75)),
     "commitment_pct": ("80-100%", _range(lambda x: 80 <= x <= 105, lambda x: x >= 65)),
     "added_count": ("не растёт", _not_growing),
     "scope_violations": ("0", _range(lambda x: x == 0, lambda x: x <= 2)),
     "removed_count": ("0", _range(lambda x: x == 0, lambda x: x <= 2)),
-    "logged_hours": ("от 80% доступного", lambda _m, med, _t: _status(
+    "logged_hours": ("от 80%", lambda _m, med, _t: _status(
         med.get("visible_pct"), lambda x: x >= 80, lambda x: x >= 60)),
-    "invisible_hours": ("до 20% времени",
+    "invisible_hours": ("до 20%",
                         _share("invisible_hours", ["logged_hours", "invisible_hours"], 20, 40)),
     "visible_pct": ("от 80%", _range(lambda x: x >= 80, lambda x: x >= 60)),
     "first_response_p75": ("до 1", _range(lambda x: x <= 1, lambda x: x <= 2)),
@@ -687,15 +687,15 @@ MEDIAN_RULES: dict[str, tuple[str, Rule]] = {
     "nonconv_pct": ("до 20%", _range(lambda x: x <= 20, lambda x: x <= 50)),
     "retro_new": ("от 1", _range(lambda x: x >= 1, lambda x: x >= 0.5)),
     "retro_carried": ("0", _range(lambda x: x == 0, lambda x: x <= 2)),
-    "retro_closed": ("≈ новым", _ratio("retro_closed", "retro_new", 0.9, 0.6)),
+    "retro_closed": ("от 90%", _ratio("retro_closed", "retro_new", 0.9, 0.6)),
     "bus_pct": ("50% ±10", _range(lambda x: 40 <= x <= 60, lambda x: 30 <= x <= 70)),
     "tech_pct": ("30% ±10", _range(lambda x: 20 <= x <= 40, lambda x: 10 <= x <= 50)),
     "sup_pct": ("20% ±10", _range(lambda x: 10 <= x <= 30, lambda x: x <= 40)),
     "goal_pct": ("100%", _range(lambda x: x >= 100, lambda x: x >= 50)),
-    "punted_todo_sp": ("до 5% плана", _share("punted_todo_sp", ["planned_sp"], 5, 10)),
-    "punted_progress_sp": ("до 5% плана", _share("punted_progress_sp", ["planned_sp"], 5, 10)),
-    "punted_review_sp": ("до 5% плана", _share("punted_review_sp", ["planned_sp"], 5, 10)),
-    "punted_test_sp": ("до 5% плана", _share("punted_test_sp", ["planned_sp"], 5, 10)),
+    "punted_todo_sp": ("до 5%", _share("punted_todo_sp", ["planned_sp"], 5, 10)),
+    "punted_progress_sp": ("до 5%", _share("punted_progress_sp", ["planned_sp"], 5, 10)),
+    "punted_review_sp": ("до 5%", _share("punted_review_sp", ["planned_sp"], 5, 10)),
+    "punted_test_sp": ("до 5%", _share("punted_test_sp", ["planned_sp"], 5, 10)),
     "evenness_pct": ("до 10%", _range(lambda x: x <= 10, lambda x: x <= 20)),
     "bugs_prod": ("не растёт", _not_growing),
     "bugs_prod_urgent": ("0", _range(lambda x: x == 0, lambda x: x <= 1)),
@@ -711,8 +711,37 @@ MEDIAN_RULES: dict[str, tuple[str, Rule]] = {
     "alerts_no_status": ("0", _range(lambda x: x == 0, lambda x: x <= 2)),
     "alerts_in_time_pct": ("от 95%", _range(lambda x: x >= 95, lambda x: x >= 80)),
 }
+def _part(a: str, b: list[str], what: str, times: bool = False) -> Callable[[Medians], str | None]:
+    """«48% плана»: what the colour is about, for tiles judged by a ratio."""
+    def text(med: Medians) -> str | None:
+        x = _num(med.get(a))
+        y = sum(_num(med.get(k)) or 0 for k in b)
+        if x is None or not y:
+            return None
+        return f"×{x / y:.1f} {what}" if times else f"{100 * x / y:.0f}% {what}"
+    return text
+
+
+# The number the colour is based on, when it is not the tile's own number.
+MEDIAN_CONTEXT: dict[str, Callable[[Medians], str | None]] = {
+    "planned_sp": _part("planned_sp", ["done_sp"], "от закрытого", times=True),
+    "done_sp": _part("done_sp", ["planned_sp"], "плана"),
+    "done_planned_sp": _part("done_planned_sp", ["done_sp"], "закрытого"),
+    "logged_hours": lambda med: (None if med.get("visible_pct") is None
+                                 else f"{med['visible_pct']:.0f}% доступного"),
+    "invisible_hours": _part("invisible_hours", ["logged_hours", "invisible_hours"], "времени"),
+    "retro_closed": _part("retro_closed", ["retro_new"], "новых"),
+    **{k: _part(k, ["planned_sp"], "плана")
+       for k in ("punted_todo_sp", "punted_progress_sp", "punted_review_sp", "punted_test_sp")},
+}
 DUTY_KEYS = {"alerts_per_week", "alerts_no_status", "alerts_in_time_pct"}
 GREY = 3  # no verdict: no data, no norm or duty not started
+
+
+def _norm_line(norm: str, context: str | None) -> str:
+    if not norm:
+        return "\u00a0"
+    return f"{context}, норма: {norm}" if context else f"норма: {norm}"
 
 
 def median_tiles(pipe: list[dict[str, Any]], proc: list[dict[str, Any]], chart: str = "",
@@ -750,7 +779,7 @@ def median_tiles(pipe: list[dict[str, Any]], proc: list[dict[str, Any]], chart: 
             "median": text, "last": _fmt(last, unit) if last is not None else "-",
             "last_sprint": data[-1]["sprint"] if data else "",
             "label": f"{text}\u2009{arrow}" if arrow else text,
-            "norm": ("норма: " + norm) if norm else "\u00a0",
+            "norm": _norm_line(norm, MEDIAN_CONTEXT[key](med) if key in MEDIAN_CONTEXT else None),
             "status": GREY if status is None else status,
         })
     return out
