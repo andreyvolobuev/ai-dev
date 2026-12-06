@@ -233,7 +233,7 @@ def kpi_canvas(rows: list[dict[str, Any]], prev: list[dict[str, Any]] | None = N
             out.update({f"{k}_value": "-", f"{k}_arrow": NBSP, f"{k}_norm": NBSP, f"{k}_status": 3,
                         f"{k}_dir": GREY})
             continue
-        old, new = before.get(short), r["num"]
+        old, new = r["num_before"] if "num_before" in r else before.get(short), r["num"]
         out[f"{k}_value"], out[f"{k}_arrow"] = with_arrow(r["value"], _arrow(old, new))
         out[f"{k}_dir"] = toward(TILE_DIRS[idx], old, new)
         out[f"{k}_norm"] = "норма: " + str(r["norm"]).replace("–", "-")
@@ -462,10 +462,16 @@ def sprint_kpi(rows: list[SprintMetricsRow], cur: SprintMetricsRow) -> list[dict
     hist = [h for h in hist if h is not None]
     if len(hist) >= 3:
         v = round(statistics.pstdev(hist), 1)
-        out.append(_row("Планирование", "Разброс выполнения плана за 6 спринтов", v, "п.п.", "до 10",
-                        _status(v, lambda x: x <= 10, lambda x: x <= 15),
-                        f"Насколько выполнение скачет между спринтами. Мало = предсказуемо, даже если "
-                        f"процент низкий. Было: {', '.join(f'{h:g}%' for h in hist)}"))
+        row = _row("Планирование", "Разброс выполнения плана за 6 спринтов", v, "п.п.", "до 10",
+                   _status(v, lambda x: x <= 10, lambda x: x <= 15),
+                   f"Насколько выполнение скачет между спринтами. Мало = предсказуемо, даже если "
+                   f"процент низкий. Было: {', '.join(f'{h:g}%' for h in hist)}")
+        # The trend arrow compares with the same 6-sprint window one sprint earlier: the
+        # previous sprint's own value is the same window while this sprint is running.
+        old = [h for h in (pipeline_row(r)["commitment_pct"] for r in closed[-HISTORY - 1:-1])
+               if h is not None]
+        row["num_before"] = round(statistics.pstdev(old), 1) if len(old) >= 3 else None
+        out.append(row)
     out.append(_row("Планирование", "Взято SP к обычно закрываемым", p["load_pct"], "%", "до 110%",
                     _status(p["load_pct"], lambda x: x <= 110, lambda x: x <= 130),
                     f"В плане {p['planned_sp']} SP, обычно закрываем {p['typical_sp']} SP (медиана 6 спринтов). "

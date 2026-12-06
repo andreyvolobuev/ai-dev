@@ -350,3 +350,14 @@ def test_trend_arrow_colour_and_overlay() -> None:
     assert value.startswith("67.3%") and arrow.endswith("ꜛ")
     assert value.strip() == "67.3%" and arrow.strip() == "ꜛ"
     assert with_arrow("0 шт", "") == ("0 шт", "\u00a0")
+
+
+def test_spread_arrow_compares_with_window_one_sprint_earlier() -> None:
+    from virtual_dev.presentation.web.flow_metrics import kpi_canvas
+
+    rows = [{"metric": "Разброс выполнения плана за 6 спринтов", "num": 3.5, "num_before": 5.0,
+             "value": "3.5 п.п.", "norm": "до 10", "status": 0}]
+    prev = [{"metric": "Разброс выполнения плана за 6 спринтов", "num": 3.5}]
+    c = kpi_canvas(rows, prev)
+    i = next(k for k, v in c.items() if v == "Разброс плана").split("_")[0]
+    assert c[f"{i}_arrow"].endswith("ꜜ") and c[f"{i}_dir"] == 0  # less spread: towards the norm
