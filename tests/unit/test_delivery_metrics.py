@@ -5,11 +5,11 @@ from datetime import UTC, date, datetime, timedelta, timezone
 from virtual_dev.application.services import duty_metrics, quarter_metrics
 from virtual_dev.application.services.delivery_metrics import (
     backlog_depth,
+    bugs,
     burndown_evenness,
     debt_backlog,
     punted_by_status,
     status_at,
-    urgent_on_prod,
 )
 from virtual_dev.application.services.process_metrics import (
     ReviewInfo,
@@ -77,25 +77,26 @@ def test_evenness_without_plan_is_unknown() -> None:
     assert r["max_pct"] is None
 
 
-# ------------------------------------------------------------ urgent
-def test_urgent_counts_bugs_and_support_only() -> None:
+# ------------------------------------------------------------ bugs
+def test_bugs_prod_and_qa() -> None:
     start = datetime(2026, 11, 30, tzinfo=MSK)
     end = datetime(2026, 12, 14, tzinfo=MSK)
     found = {
-        "DM-1": IssueDetail(key="DM-1", priority="Critical", labels=("dmp-sup",), story_points=1,
+        "DM-1": IssueDetail(key="DM-1", priority="Critical", labels=("dm-prod-bug",), story_points=1,
                             created=datetime(2026, 12, 1, 10, tzinfo=MSK),
                             resolved=datetime(2026, 12, 2, 10, tzinfo=MSK)),
-        "BOTS-1": IssueDetail(key="BOTS-1", priority="Blocker", issuetype="Ошибка",
+        "BOTS-1": IssueDetail(key="BOTS-1", priority="Major", issuetype="Ошибка",
                               created=datetime(2026, 12, 3, 10, tzinfo=MSK)),
-        "DM-2": IssueDetail(key="DM-2", priority="Critical", labels=("dmp-bus",),
+        "DM-2": IssueDetail(key="DM-2", priority="Major", issuetype="Ошибка", labels=("dm-qa-bug",),
                             created=datetime(2026, 12, 3, 10, tzinfo=MSK)),
-        "DM-3": IssueDetail(key="DM-3", priority="Major", issuetype="Ошибка",
+        "DM-3": IssueDetail(key="DM-3", priority="Critical", labels=("dmp-sup",),
                             created=datetime(2026, 12, 3, 10, tzinfo=MSK)),
     }
-    r = urgent_on_prod(found, start=start, end=end, now=end, jira_url="j")
-    assert r["created"] == 2 and r["closed"] == 1 and r["closed_sp"] == 1
-    assert r["fix_wd_median"] == 1.0
+    r = bugs(found, start=start, end=end, now=end, jira_url="j")
+    assert r["prod"] == 2 and r["prod_urgent"] == 1 and r["qa"] == 1
+    assert r["closed"] == 1 and r["fix_wd_median"] == 1.0
     assert r["open"] == 1 and r["open_list"][0]["key"] == "BOTS-1"
+    assert {x["key"]: x["where"] for x in r["list"]} == {"DM-1": "прод", "BOTS-1": "прод", "DM-2": "QA"}
 
 
 # ------------------------------------------------------------ backlog
@@ -166,8 +167,9 @@ def test_request_stats() -> None:
         posts, start=t0 - timedelta(days=1), end=t0 + timedelta(days=1), now=t0 + timedelta(days=1),
         team_ids={"dev"}, bot_ids=set(), usernames={"ext": "e.x"}, base_url="https://mm", team_name="t",
     )
-    assert r["total"] == 2 and r["in_time"] == 1 and r["with_task"] == 1
-    assert r["late_list"][0]["url"] == "https://mm/t/pl/r2"
+    # Emoji is not an answer to the customer: r2 stays unanswered.
+    assert r["total"] == 2 and r["in_time"] == 1 and r["answered"] == 1 and r["with_task"] == 1
+    assert r["late_list"][0]["url"] == "https://mm/t/pl/r2" and r["late_list"][0]["answer_wh"] is None
 
 
 def test_alert_stats_reaction_and_status() -> None:

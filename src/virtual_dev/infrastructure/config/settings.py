@@ -209,3 +209,6 @@ class Settings(BaseSettings):
     # Personal norm of hours logged per day, "login=hours,..."; everyone else 6.
     # The tech lead's task capacity is half of a developer's (Dec 2026).
     sprint_metrics_hours_per_day: str = "g.golovin=4"
+    # First day of the DM duty (YYYY-MM-DD). Empty = the alert process is not
+    # running yet: alert numbers are shown on the dashboard without a verdict.
+    sprint_metrics_duty_start: str = ""

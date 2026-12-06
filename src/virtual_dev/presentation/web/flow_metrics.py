@@ -199,7 +199,7 @@ def process_row(row: SprintMetricsRow) -> dict[str, Any]:
     proc = row.process_json or {}
     rv = proc.get("review") or {}
     retro = proc.get("retro") or {}
-    urgent = proc.get("urgent") or {}
+    bg = proc.get("bugs") or {}
     debt = proc.get("debt") or {}
     req = proc.get("requests") or {}
     alerts = proc.get("alerts") or {}
@@ -211,9 +211,11 @@ def process_row(row: SprintMetricsRow) -> dict[str, Any]:
         "punted_review_sp": _punted_sp(proc, "Review"),
         "punted_test_sp": _punted_sp(proc, "Test"),
         "evenness_pct": (proc.get("evenness") or {}).get("max_pct"),
-        "urgent_created": urgent.get("created"),
-        "urgent_closed": urgent.get("closed"),
-        "urgent_fix_wd": urgent.get("fix_wd_median"),
+        "bugs_prod": bg.get("prod"),
+        "bugs_prod_urgent": bg.get("prod_urgent"),
+        "bugs_qa": bg.get("qa"),
+        "bugs_closed": bg.get("closed"),
+        "bugs_fix_wd": bg.get("fix_wd_median"),
         "backlog_depth": (proc.get("backlog") or {}).get("depth"),
         "tech_open": debt.get("tech_open"),
         "sup_open": debt.get("sup_open"),
@@ -375,39 +377,51 @@ def sprint_kpi(rows: list[SprintMetricsRow], cur: SprintMetricsRow) -> list[dict
             return None
         return _status(v, lambda x: x <= u, lambda x: x <= u * 1.5 + 1)
 
-    urg = proc.get("urgent") or {}
-    if urg:
-        out.append(_row("Эксплуатация", "Срочные баги и саппорт на проде", urg.get("created"), "шт",
-                        "не выше обычного", not_above_usual(urg.get("created"), "urgent_created"),
-                        f"Blocker/Critical с типом «Ошибка» или dmp-sup, созданы в спринте. Обычно "
-                        f"{usual('urgent_created')}. Закрыто {urg.get('closed')} ({urg.get('closed_sp')} SP), "
-                        f"чинили медианно {urg.get('fix_wd_median')} раб. дн., открыто сейчас {urg.get('open')}"))
+    bg = proc.get("bugs") or {}
+    if bg:
+        out.append(_row("Эксплуатация", "Баги на проде", bg.get("prod"), "шт", "не выше обычного",
+                        not_above_usual(bg.get("prod"), "bugs_prod"),
+                        f"Метка dm-prod-bug или тип «Ошибка», созданы в спринте; из них Blocker/Critical "
+                        f"{bg.get('prod_urgent')}. Обычно {usual('bugs_prod')}. Закрыто {bg.get('closed')}, "
+                        f"чинили медианно {bg.get('fix_wd_median')} раб. дн., открыто сейчас {bg.get('open')}. "
+                        f"QA нашёл на регрессе (dm-qa-bug): {bg.get('qa')}"))
     req = proc.get("requests") or {}
     if req:
-        out.append(_row("Обращения", "Обращения в team-data-mining взяты за 4 раб. ч", req.get("in_time_pct"), "%",
+        out.append(_row("Обращения", "Ответ заказчику в team-data-mining за 4 раб. ч", req.get("in_time_pct"), "%",
                         "от 95%", _status(req.get("in_time_pct"), lambda x: x >= 95, lambda x: x >= 80),
-                        f"Всего {req.get('total')} от людей вне команды. Первый ответ команды медианно "
+                        f"Всего {req.get('total')} от людей вне команды. Ответ = сообщение команды в треде "
+                        f"обращения в team-data-mining. Первый ответ медианно "
                         f"{req.get('first_answer_wh_median')} раб. ч; без ответа {req.get('total', 0) - req.get('answered', 0)}; "
                         f"с задачей в Jira {req.get('with_task_pct')}%"))
     al = proc.get("alerts") or {}
+    duty_on = bool(al.get("duty_started"))
+
+    def duty(status: int | None) -> int | None:
+        return status if duty_on else None
+
+    first_duty = len(out)
     if al:
         miss = al.get("unavailable") or []
-        out.append(_row("Дежурство", "Алерты и обращения @dm-help с реакцией в срок", al.get("in_time_pct"), "%",
-                        "от 95%", _status(al.get("in_time_pct"), lambda x: x >= 95, lambda x: x >= 80),
+        out.append(_row("Дежурство", "Алерты с реакцией в срок", al.get("in_time_pct"), "%",
+                        "от 95%", duty(_status(al.get("in_time_pct"), lambda x: x >= 95, lambda x: x >= 80)),
                         f"Реакция человека за 4 раб. ч (пришёл вне рабочего времени - за 2 раб. ч утра). "
                         f"Всего {al.get('total')}, медиана реакции {al.get('reaction_wh_median')} раб. ч"
                         + (f". Нет доступа к: {', '.join(miss)}" if miss else "")))
         out.append(_row("Дежурство", "Алерты без статуса ✅ или 🏗", al.get("no_status"), "шт", "0",
-                        _zero(al.get("no_status")),
+                        duty(_zero(al.get("no_status"))),
                         f"Из них старше 7 дней и без задачи: {al.get('stale')}. Список внизу"))
         out.append(_row("Дежурство", "Алертов в неделю", al.get("per_week"), "шт", "снижается",
-                        not_above_usual(al.get("per_week"), "alerts_per_week"),
+                        duty(not_above_usual(al.get("per_week"), "alerts_per_week")),
                         f"Шум в каналах дежурного. Обычно {usual('alerts_per_week')}. По каналам: "
                         + ", ".join(f"{k} {v}" for k, v in (al.get("per_channel") or {}).items())))
     if proc.get("krus_open") is not None:
         out.append(_row("Дежурство", "Открыто в krusenstern-prod-alerts", proc.get("krus_open"), "шт", "0",
-                        _zero(proc.get("krus_open")),
+                        duty(_zero(proc.get("krus_open"))),
                         "Алерты за 60 дней без ✅ или 🏗. Цель процесса - пустой канал"))
+    if not duty_on:
+        for r in out[first_duty:]:
+            r["status_text"] = "не запущен"
+            r["hint"] = "Дежурство ещё не запущено: цифры для знакомства, без оценки. " + r["hint"]
     debt = proc.get("debt") or {}
     if debt:
         for kind, title in (("tech", "Открытый техдолг (dmp-tech)"), ("sup", "Открытый саппорт (dmp-sup)")):
@@ -456,9 +470,10 @@ TREND_SERIES: list[tuple[str, str, str, str, str]] = [
     ("Вылеты", "Review", "t", "punted_review_sp", "SP"),
     ("Вылеты", "Test", "t", "punted_test_sp", "SP"),
     ("Равномерность", "Пик дня", "t", "evenness_pct", "%"),
-    ("Прод", "Срочных создано", "t", "urgent_created", "шт"),
-    ("Прод", "Срочных закрыто", "t", "urgent_closed", "шт"),
-    ("Прод: починка", "Медиана", "t", "urgent_fix_wd", "дн."),
+    ("Баги", "На проде", "t", "bugs_prod", "шт"),
+    ("Баги", "Из них Blocker/Critical", "t", "bugs_prod_urgent", "шт"),
+    ("Баги", "Нашёл QA", "t", "bugs_qa", "шт"),
+    ("Баги: починка", "Медиана", "t", "bugs_fix_wd", "дн."),
     ("Глубина бэклога", "Глубина", "t", "backlog_depth", "спр."),
     ("Техдолг и саппорт", "Техдолг", "t", "tech_open", "шт"),
     ("Техдолг и саппорт", "Саппорт", "t", "sup_open", "шт"),
@@ -623,8 +638,8 @@ def build_router(factory: async_sessionmaker[AsyncSession]) -> APIRouter:
                 for u in unplanned if u.get("kind") == "dor"
             ],
             "external": proc.get("external") or [],
-            "urgent": (proc.get("urgent") or {}).get("list") or [],
-            "urgent_open": (proc.get("urgent") or {}).get("open_list") or [],
+            "bugs": (proc.get("bugs") or {}).get("list") or [],
+            "bugs_open": (proc.get("bugs") or {}).get("open_list") or [],
             "punted": (proc.get("punted") or {}).get("list") or [],
             "requests_late": (proc.get("requests") or {}).get("late_list") or [],
             "alerts_late": (proc.get("alerts") or {}).get("late_list") or [],

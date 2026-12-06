@@ -3,9 +3,11 @@
 Pure computation, no I/O. Definitions follow Confluence «Метрики команд»
 (Сервис Данных, процессные метрики) and are agreed with the team lead:
 
-* **urgent on prod** (SD «Количество багов на проде») — DM/BOTS issues with
-  Blocker/Critical that are a bug (type «Ошибка») or support (``dmp-sup``):
-  how many appeared in the sprint, how fast they were closed, SP spent.
+* **bugs** (SD «Количество багов на проде») — DM/BOTS bugs: label
+  ``dm-prod-bug`` (leaked to prod, whoever found it) or type «Ошибка» = a bug
+  on prod; label ``dm-qa-bug`` = found by our QA on the regression (not on
+  prod). How many appeared in the sprint, how many of the prod ones are
+  Blocker/Critical, how fast prod bugs are fixed.
 * **punted by status** (SD №2 «Вылеты») — issues that were in the sprint at
   its start and did not close in it, by status at the end of the sprint.
 * **burndown evenness** (SD №5) — for each working day, SP closed that day
@@ -38,10 +40,11 @@ BUG_TYPES = ("Ошибка", "Bug")
 SUP_LABEL = "dmp-sup"
 TECH_LABEL = "dmp-tech"
 
-# Urgent issues of DM/BOTS that touch a window (created or resolved in it).
-URGENT_JQL = (
-    'project in (DM, BOTS) AND priority in (Blocker, Critical) '
-    'AND (issuetype = "Ошибка" OR labels = dmp-sup) '
+PROD_BUG_LABEL = "dm-prod-bug"
+QA_BUG_LABEL = "dm-qa-bug"
+# Bugs of DM/BOTS that touch a window (created or resolved in it) or are open.
+BUGS_JQL = (
+    'project in (DM, BOTS) AND (issuetype = "Ошибка" OR labels in (dm-prod-bug, dm-qa-bug)) '
     'AND ((created >= "{start}" AND created < "{end}") OR (resolved >= "{start}" AND resolved < "{end}") '
     'OR resolution = Unresolved)'
 )
@@ -126,23 +129,32 @@ def status_at(d: IssueDetail, at: datetime) -> str:
     return last
 
 
-# ------------------------------------------------------------ urgent on prod
-def urgent_on_prod(
+# ------------------------------------------------------------ bugs
+def bug_kind(d: IssueDetail) -> str:
+    """"prod", "qa" or "" (not a bug). A QA label wins over the bug type."""
+    if QA_BUG_LABEL in d.labels:
+        return "qa"
+    if PROD_BUG_LABEL in d.labels or d.issuetype in BUG_TYPES:
+        return "prod"
+    return ""
+
+
+def bugs(
     found: dict[str, IssueDetail], *, start: datetime, end: datetime, now: datetime, jira_url: str,
 ) -> dict[str, Any]:
-    """Blocker/Critical bugs and support of DM/BOTS in [start, end)."""
+    """Bugs created in [start, end): on prod and from QA; fix time of prod bugs."""
     created: list[dict[str, Any]] = []
     fix_wd: list[float] = []
+    prod = qa = urgent = closed = 0
     closed_sp = 0.0
-    closed = 0
     open_now: list[dict[str, Any]] = []
     for d in found.values():
-        if d.priority not in URGENT_PRIORITIES:
-            continue
-        if d.issuetype not in BUG_TYPES and SUP_LABEL not in d.labels:
+        kind = bug_kind(d)
+        if not kind:
             continue
         row = {
             "key": d.key, "title": d.summary, "url": f"{jira_url}/browse/{d.key}",
+            "where": "прод" if kind == "prod" else "QA",
             "priority": d.priority, "assignee": d.assignee or UNASSIGNED_LOGIN, "status": d.status,
             "created": d.created.astimezone(MSK).strftime("%Y-%m-%d") if d.created else "",
             "sp": d.story_points,
@@ -151,6 +163,13 @@ def urgent_on_prod(
             if d.resolved is not None:
                 row["fix_wd"] = _wd_between(d.created, d.resolved)
             created.append(row)
+            if kind == "prod":
+                prod += 1
+                urgent += d.priority in URGENT_PRIORITIES
+            else:
+                qa += 1
+        if kind != "prod":
+            continue
         if d.resolved is not None and start <= d.resolved < end:
             closed += 1
             closed_sp += d.story_points or 0.0
@@ -159,7 +178,9 @@ def urgent_on_prod(
         if d.resolved is None and d.created is not None and d.created < end:
             open_now.append({**row, "age_wd": _wd_between(d.created, min(now, end))})
     return {
-        "created": len(created),
+        "prod": prod,
+        "prod_urgent": urgent,
+        "qa": qa,
         "closed": closed,
         "closed_sp": round(closed_sp, 1),
         "fix_wd_median": _median(fix_wd),

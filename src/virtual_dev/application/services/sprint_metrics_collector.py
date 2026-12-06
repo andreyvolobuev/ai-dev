@@ -27,13 +27,13 @@ from virtual_dev.adapters.task_tracker.jira_sprint_reports import (
 from virtual_dev.application.services import duty_metrics, quarter_metrics
 from virtual_dev.application.services.delivery_metrics import (
     BACKLOG_READY_JQL,
+    BUGS_JQL,
     DEBT_JQL,
-    URGENT_JQL,
     backlog_depth,
+    bugs,
     burndown_evenness,
     debt_backlog,
     punted_by_status,
-    urgent_on_prod,
 )
 from virtual_dev.application.services.process_metrics import (
     RETRO_LABEL,
@@ -104,7 +104,9 @@ class _ChatHistorySource(Protocol):
 # (DM process «Работа с алертами», Dec 2026). The general Krusenstern
 # channel is reported apart: it must simply be empty.
 REQUESTS_CHANNEL = "team-data-mining"
-DUTY_CHANNELS = ("data-mining-alerts", "dm-sources-alerts", "pts-alerts", "sd-bots-alerts", "data-mining-help")
+# data-mining-help is the team's private discussion of a request, not an
+# alert and not an answer to the customer: it is not read here.
+DUTY_CHANNELS = ("data-mining-alerts", "dm-sources-alerts", "pts-alerts", "sd-bots-alerts")
 KRUS_CHANNEL = "krusenstern-prod-alerts"
 KRUS_LOOKBACK_DAYS = 60
 # Keys measured only while the sprint runs: kept when the sprint closes.
@@ -135,7 +137,10 @@ class SprintMetricsCollector:
         hours_per_day_by_login: dict[str, float] | None = None,
         mattermost: _ChatHistorySource | None = None,
         duty_channels: tuple[str, ...] = DUTY_CHANNELS,
+        duty_start: date | None = None,
     ) -> None:
+        # The duty process starts on this day; before it alerts are shown without a verdict.
+        self._duty_start = duty_start
         self._mm = mattermost
         self._duty_channels = duty_channels
         self._chat: dict[str, Any] = {}
@@ -385,11 +390,11 @@ class SprintMetricsCollector:
             try:
                 found = await asyncio.to_thread(
                     self._client.search_details,
-                    URGENT_JQL.format(start=window[0].isoformat(), end=(window[1] + timedelta(days=1)).isoformat()),
+                    BUGS_JQL.format(start=window[0].isoformat(), end=(window[1] + timedelta(days=1)).isoformat()),
                 )
-                out["urgent"] = urgent_on_prod(found, start=start_dt, end=end_dt, now=now, jira_url=self._jira_url)
+                out["bugs"] = bugs(found, start=start_dt, end=end_dt, now=now, jira_url=self._jira_url)
             except Exception:
-                logger.exception("sprint metrics: urgent issues failed for {}", sprint.name)
+                logger.exception("sprint metrics: bugs failed for {}", sprint.name)
             at_debt = now if active else end_dt
             if self._debt_raw:
                 out["debt"] = debt_backlog(self._debt_raw, at_debt)
@@ -490,6 +495,7 @@ class SprintMetricsCollector:
         if duty:
             out["alerts"] = duty_metrics.alert_stats(duty, start=start, end=end, now=now, **common)
             out["alerts"]["unavailable"] = [x for x in c["unavailable"] if x in self._duty_channels]
+            out["alerts"]["duty_started"] = self._duty_start is not None and end.date() > self._duty_start
         return out
 
     # -- quarter -------------------------------------------------------------

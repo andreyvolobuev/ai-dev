@@ -5,8 +5,9 @@ Rules come from the DM process «Работа с алертами и ответ�
 источники» (Confluence, DM › Соглашения) and its metrics page:
 
 * **requests** — a root post in ~team-data-mining from someone outside the
-  team. Reaction = first reply or emoji reaction from a team member.
-  Norm: taken within 4 working hours.
+  team. Answer = the first reply of a team member in that thread in
+  ~team-data-mining. Emoji and the team's internal discussion in
+  data-mining-help are not an answer to the customer. Norm: 4 working hours.
 * **alerts** — every root post in the duty channels (bot alerts and
   @dm-help threads). Reaction = first reply or emoji from a person (not a
   bot). Deadline: 4 working hours (class P2, alerts carry no class yet);
@@ -91,7 +92,7 @@ def _reactions(p: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def _first_reaction(
-    root: dict[str, Any], replies: list[dict[str, Any]], who_counts: Any,
+    root: dict[str, Any], replies: list[dict[str, Any]], who_counts: Any, *, emoji: bool = True,
 ) -> tuple[datetime | None, str]:
     """Earliest reply or emoji by someone ``who_counts(user_id)`` accepts."""
     best: tuple[int, str] | None = None
@@ -101,7 +102,7 @@ def _first_reaction(
         uid = str(r.get("user_id") or "")
         if uid and who_counts(uid) and (best is None or int(r["create_at"]) < best[0]):
             best = (int(r["create_at"]), uid)
-    for rc in _reactions(root):
+    for rc in _reactions(root) if emoji else []:
         uid = str(rc.get("user_id") or "")
         if uid and who_counts(uid) and (best is None or int(rc.get("create_at") or 0) < best[0]):
             best = (int(rc.get("create_at") or 0), uid)
@@ -143,7 +144,7 @@ def request_stats(
     for p in roots:
         at = _dt(int(p["create_at"]))
         thread = replies.get(str(p["id"]), [])
-        first, who = _first_reaction(p, thread, lambda uid: uid in team_ids)
+        first, who = _first_reaction(p, thread, lambda uid: uid in team_ids, emoji=False)
         wh = work_hours_between(at, first) if first else work_hours_between(at, min(now, end + timedelta(days=30)))
         if first is not None:
             waits.append(wh)

@@ -7,6 +7,7 @@ from YAML + env, stored on the FastAPI app state, and handed to agents.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -530,7 +531,16 @@ def _build_sprint_metrics_collector(
         jira_url=settings.jira_url,
         hours_per_day_by_login=_hours_norms(settings.sprint_metrics_hours_per_day),
         mattermost=mattermost,
+        duty_start=_date_or_none(settings.sprint_metrics_duty_start),
     )
+
+
+def _date_or_none(raw: str) -> date | None:
+    try:
+        return date.fromisoformat(raw.strip()) if raw.strip() else None
+    except ValueError:
+        logger.warning("SPRINT_METRICS_DUTY_START is not a date: {}", raw)
+        return None
 
 
 def _hours_norms(raw: str) -> dict[str, float]:
