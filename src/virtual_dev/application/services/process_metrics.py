@@ -373,7 +373,8 @@ def review_stats(
         blocking_by.update({k: v for k, v in r.blocking_by.items() if in_team(k)})
         row = {"author": r.author, "url": r.url, "title": r.title, "repo": r.repo}
         if resp is not None:
-            first.append(working_days_between(created, resp))
+            # From readiness, like the merge time: time in Draft is nobody's wait.
+            first.append(working_days_between(min(since, resp), resp))
         elif r.state == "opened" and not draft:
             wait = working_days_between(since, now)
             if wait > REVIEW_FIRST_RESPONSE_WD:
