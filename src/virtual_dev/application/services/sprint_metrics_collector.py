@@ -441,7 +441,7 @@ class SprintMetricsCollector:
             "reserve": self._reserve,
             "unestimated": lambda: self._client.count(UNESTIMATED_JQL),
             "external": self._external,
-            "next_sprint": self._next_sprint,
+            "next_sprint": lambda: self._next_sprint(_parse_jira_datetime(sprint_raw.get("endDate"))),
         }
         for name, fn in checks.items():
             try:
@@ -579,31 +579,41 @@ class SprintMetricsCollector:
             for d in found.values()
         ]
 
-    def _next_sprint(self) -> dict[str, Any] | None:
-        if not self._future:
-            return None
-        nxt = self._future[0]
-        found = self._client.search_details(f"sprint = {int(nxt['id'])}")
+    def _next_sprint(self, current_end: datetime | None = None) -> dict[str, Any] | None:
+        """Next sprint: the first future one in Jira, else two weeks after the current."""
+        nxt = self._future[0] if self._future else {}
         planned: dict[str, dict[str, float]] = {}
-        for d in found.values():
-            rec = planned.setdefault(d.assignee or "-", {"count": 0, "sp": 0.0})
-            rec["count"] += 1
-            rec["sp"] += d.story_points or 0.0
+        if nxt:
+            found = self._client.search_details(f"sprint = {int(nxt['id'])}")
+            for d in found.values():
+                rec = planned.setdefault(d.assignee or "-", {"count": 0, "sp": 0.0})
+                rec["count"] += 1
+                rec["sp"] += d.story_points or 0.0
         start = _parse_jira_datetime(nxt.get("startDate"))
         end = _parse_jira_datetime(nxt.get("endDate"))
+        assumed = False
+        if (start is None or end is None) and current_end is not None:
+            start = current_end + timedelta(days=1)
+            end = current_end + timedelta(days=14)
+            assumed = True
+        if not nxt and not assumed:
+            return None
         days: list[date] = []
         absent: dict[str, int] = {}
+        known = False
         if start and end:
             days = work_days(start.date(), end.date())
             if self._planeta is not None:
                 try:
                     abs_ = self._planeta.absences(start.date(), end.date())
                     absent = {k: len([d for d in v if d in days]) for k, v in abs_.items()}
+                    known = True
                 except Exception:
                     logger.warning("sprint metrics: planeta unavailable for next sprint")
         return {
-            "sprint_id": int(nxt["id"]), "name": str(nxt.get("name") or ""),
-            "work_days": len(days) or 10, "absent": absent, "planned": planned,
+            "sprint_id": int(nxt["id"]) if nxt else None, "name": str(nxt.get("name") or ""),
+            "work_days": len(days) or 10, "absent": absent, "planned": planned, "assumed_dates": assumed,
+            "absences_known": known,
         }
 
 

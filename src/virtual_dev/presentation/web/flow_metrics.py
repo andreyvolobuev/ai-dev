@@ -31,6 +31,46 @@ from virtual_dev.infrastructure.db.models import SprintMetricsRow
 
 HOURS_PER_SP = 6.0
 HISTORY = 6  # closed sprints that make a "usual" value
+
+
+def next_sprint_sp(closed: list[list[dict[str, Any]]], nxt: dict[str, Any] | None) -> dict[str, float]:
+    """SP to give each person in the next sprint: pace x available days + a stretch.
+
+    Pace = SP closed (plan and additions) over the closed sprints / the person's
+    available days in them (working days minus absences; a sprint where the
+    person had no issues counts with the team's working days). The stretch is
+    +0.5 SP under 5 SP and +1 SP from 5 SP, rounded to 0.5. Nothing for people
+    who closed nothing.
+    """
+    if not nxt or not closed:
+        return {}
+    sp: dict[str, float] = {}
+    days: dict[str, float] = {}
+    team_days: list[int] = []
+    for devs in closed:
+        team = next((d for d in devs if d.get("assignee") == TEAM_LOGIN), {})
+        team_days.append(int(team.get("work_days") or 0))
+    logins = {str(d.get("assignee")) for devs in closed for d in devs} - {TEAM_LOGIN, UNASSIGNED_LOGIN}
+    for login in logins:
+        for devs, tdays in zip(closed, team_days, strict=True):
+            d = next((x for x in devs if x.get("assignee") == login), None)
+            if d is None:
+                days[login] = days.get(login, 0.0) + tdays
+                continue
+            sp[login] = sp.get(login, 0.0) + (_num(d.get("done_sp")) or 0.0)
+            avail = int(d.get("work_days") or tdays) - int(d.get("absent_days") or 0)
+            days[login] = days.get(login, 0.0) + max(avail, 0)
+    work = int(nxt.get("work_days") or 0)
+    absent = nxt.get("absent") or {}
+    out: dict[str, float] = {}
+    for login in logins:
+        if not sp.get(login) or not days.get(login):
+            continue
+        base = sp[login] / days[login] * max(work - int(absent.get(login) or 0), 0)
+        if base <= 0:
+            continue
+        out[login] = round((base + (0.5 if base < 5 else 1.0)) * 2) / 2
+    return out
 OK, WATCH, BAD = 0, 1, 2
 STATUS_TEXT = {OK: "норма", WATCH: "внимание", BAD: "плохо", None: "нет данных"}
 
@@ -1225,8 +1265,12 @@ def build_router(factory: async_sessionmaker[AsyncSession]) -> APIRouter:
                 return None
             return round(sum(_num(p.get(name)) or 0.0 for p in past) / len(closed), 1)
 
+        active = next((r for r in rows if r.state == "active"), None)
+        nxt = (active.process_json or {}).get("next_sprint") if active else None
+        rec = next_sprint_sp([r.developers_json or [] for r in closed], nxt)
         out = [
-            {"assignee": login, "tasks": med(past, "done_count"), "sp": med(past, "done_sp"),
+            {"assignee": login, "next_sp": rec.get(login) if login != TEAM_LOGIN else (round(sum(rec.values()), 1) or None),
+             "tasks": med(past, "done_count"), "sp": med(past, "done_sp"),
              "sp_avg": avg(past, "done_sp"), "hours": med(past, "logged_hours"),
              "tasks_avg": avg(past, "done_count"), "hours_avg": avg(past, "logged_hours"), "sprints": len(past)}
             for login, past in hist.items()

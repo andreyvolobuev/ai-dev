@@ -301,3 +301,22 @@ def test_bugs_open_at_the_sprint_end() -> None:
                                  resolved=datetime(2026, 12, 3, tzinfo=UTC))}
     r = bugs(found, start=start, end=end, now=datetime(2026, 12, 6, tzinfo=UTC), jira_url="j")
     assert r["open"] == 1  # still open on 30.11, closed later
+
+
+def test_next_sprint_sp() -> None:
+    from virtual_dev.presentation.web.flow_metrics import next_sprint_sp
+
+    def sprint(sp_a: float, absent_a: int = 0, with_b: bool = True) -> list[dict]:
+        devs = [{"assignee": "*", "work_days": 10, "done_sp": sp_a + 1},
+                {"assignee": "a", "work_days": 10, "absent_days": absent_a, "done_sp": sp_a}]
+        if with_b:
+            devs.append({"assignee": "b", "work_days": 10, "done_sp": 1.0})
+        devs.append({"assignee": "z", "work_days": 10, "done_sp": 0.0})
+        return devs
+
+    closed = [sprint(5.0), sprint(2.5, absent_a=5), sprint(5.0, with_b=False)]
+    # a: 12.5 SP over 25 days -> 0.5 SP a day; b: 2 SP over 30 days
+    rec = next_sprint_sp(closed, {"work_days": 10, "absent": {"a": 2}})
+    assert rec == {"a": 4.5, "b": 1.0}  # a: 0.5 x 8 = 4 + 0.5; b: 2/30 x 10 = 0.67 + 0.5 -> 1.0
+    assert next_sprint_sp(closed, {"work_days": 10, "absent": {}})["a"] == 6.0  # 5 + 1
+    assert next_sprint_sp(closed, None) == {}
