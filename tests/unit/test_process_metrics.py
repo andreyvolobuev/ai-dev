@@ -404,3 +404,14 @@ def test_baseline_is_previous_quarter_median() -> None:
         assert b.status(7, "bugs_prod") == 2 and b.status(2, "bugs_prod") == 0
     finally:
         fm.process_row, fm.pipeline_row = orig, orig_p
+
+
+def test_pace_counts_a_day_once_the_next_working_day_has_come() -> None:
+    from datetime import date
+
+    from virtual_dev.presentation.web.flow_metrics import _accounted_days
+
+    start = date(2026, 11, 30)  # Monday
+    assert len(_accounted_days(start, date(2026, 12, 6))) == 4  # Sunday: Friday not yet
+    assert len(_accounted_days(start, date(2026, 12, 7))) == 5  # Monday: Friday counted
+    assert _accounted_days(start, date(2026, 11, 30)) == []

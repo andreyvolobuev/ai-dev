@@ -289,9 +289,27 @@ def _invisible(d: dict[str, Any]) -> float | None:
     return round(max(avail * (100 - vis) / 100, 0.0), 1)
 
 
+def _accounted_days(start: date, today: date) -> list[date]:
+    """Working days of the sprint already accounted for: a day counts once the next
+    working day has come (its results are told on that day's daily). On a weekend the
+    Friday is not counted yet; on Monday it is."""
+    if today <= start:
+        return []
+    days = work_days(start, today - timedelta(days=1))
+    out = []
+    for d in days:
+        nxt = d + timedelta(days=1)
+        while not work_days(nxt, nxt):
+            nxt += timedelta(days=1)
+        if nxt <= today:
+            out.append(d)
+    return out
+
+
 def pace_pct(row: SprintMetricsRow, t: dict[str, Any]) -> float | None:
     """Running sprint: SP closed from the plan / SP an even pace would have closed by now
-    (completed working days of the sprint). None for a closed sprint or on its first day."""
+    (working days already accounted for, see _accounted_days). None for a closed sprint
+    or on its first day."""
     if row.state != "active" or row.start_at is None or row.end_at is None:
         return None
     msk = timezone(timedelta(hours=3))
@@ -299,7 +317,7 @@ def pace_pct(row: SprintMetricsRow, t: dict[str, Any]) -> float | None:
     end = row.end_at.astimezone(msk).date()
     today = datetime.now(msk).date()
     total = len(work_days(start, end))
-    done_days = len(work_days(start, today - timedelta(days=1))) if today > start else 0
+    done_days = len(_accounted_days(start, today))
     planned = _num(t.get("planned_sp"))
     if not total or not done_days or not planned:
         return None
