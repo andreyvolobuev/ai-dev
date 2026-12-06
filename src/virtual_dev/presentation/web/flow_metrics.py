@@ -229,6 +229,8 @@ def process_row(row: SprintMetricsRow) -> dict[str, Any]:
         "requests_in_time_pct": req.get("in_time_pct"),
         "requests_wh": req.get("first_answer_wh_median"),
         "requests_total": req.get("total"),
+        "estimate_accurate_pct": (proc.get("estimate") or {}).get("accurate_pct"),
+        "poker_big_spread": (proc.get("poker") or {}).get("big_spread"),
         "alerts_per_week": alerts.get("per_week"),
         "alerts_in_time_pct": alerts.get("in_time_pct"),
         "alerts_no_status": alerts.get("no_status"),
@@ -352,6 +354,19 @@ def sprint_kpi(rows: list[SprintMetricsRow], cur: SprintMetricsRow) -> list[dict
         if running:
             row["status_text"] = "идёт"
         out.append(row)
+    est = proc.get("estimate") or {}
+    if est.get("closed"):
+        out.append(_row("Груминг", "Задачи, оценённые точно", est.get("accurate_pct"), "%", "от 70%",
+                        _status(est.get("accurate_pct"), lambda x: x >= 70, lambda x: x >= 50),
+                        f"Закрытые задачи, где факт (часы / 6) в пределах x1.5 от SP: {est.get('accurate')} из "
+                        f"{est.get('closed')}. Медиана факт/оценка x{est.get('ratio_median')}. Без списанных часов "
+                        f"(не считаются): {est.get('no_hours')}. Список внизу"))
+    pk = proc.get("poker") or {}
+    if pk.get("rounds"):
+        out.append(_row("Груминг", "Оценки с большим разбросом", pk.get("big_spread"), "шт", "0",
+                        _zero(pk.get("big_spread")),
+                        f"Раунды покера, где максимальная оценка в 3 раза и больше минимальной: задача "
+                        f"непонятна команде. Всего раундов {pk.get('rounds')}. Список внизу"))
     # -- daily ------------------------------------------------------------
     out.append(_row("Дейли", "Время, списанное в Jira, от доступного", p["visible_pct"], "%", "от 80%",
                     visibility_status(p["visible_pct"], p["covered_days"]),
@@ -410,10 +425,12 @@ def sprint_kpi(rows: list[SprintMetricsRow], cur: SprintMetricsRow) -> list[dict
                         f"QA нашёл на регрессе (dm-qa-bug): {bg.get('qa')}"))
     req = proc.get("requests") or {}
     if req:
-        out.append(_row("Обращения", "Ответ заказчику в team-data-mining за 4 раб. ч", req.get("in_time_pct"), "%",
+        chans = ", ".join(f"{k} {v['in_time']}/{v['total']}" for k, v in (req.get("per_channel") or {}).items()
+                          if v.get("total"))
+        out.append(_row("Обращения", "Ответ заказчику за 4 раб. ч", req.get("in_time_pct"), "%",
                         "от 95%", _status(req.get("in_time_pct"), lambda x: x >= 95, lambda x: x >= 80),
-                        f"Всего {req.get('total')} от людей вне команды. Ответ = сообщение команды в треде "
-                        f"обращения в team-data-mining. Первый ответ медианно "
+                        f"Всего {req.get('total')} от людей вне команды" + (f" (в срок/всего: {chans})" if chans else "")
+                        + ". Ответ = сообщение команды в треде обращения. Первый ответ медианно "
                         f"{req.get('first_answer_wh_median')} раб. ч; без ответа {req.get('total', 0) - req.get('answered', 0)}; "
                         f"с задачей в Jira {req.get('with_task_pct')}%"))
     al = proc.get("alerts") or {}
@@ -502,6 +519,8 @@ TREND_SERIES: list[tuple[str, str, str, str, str]] = [
     ("Техдолг и саппорт", "Саппорт", "t", "sup_open", "шт"),
     ("Обращения", "Взяты в срок", "t", "requests_in_time_pct", "%"),
     ("Обращения: ответ", "Медиана", "t", "requests_wh", "ч"),
+    ("Оценка", "Точно оценено", "t", "estimate_accurate_pct", "%"),
+    ("Оценка: разброс", "Разброс ≥ x3", "t", "poker_big_spread", "шт"),
     ("Алерты", "В неделю", "t", "alerts_per_week", "шт"),
     ("Алерты", "Без статуса", "t", "alerts_no_status", "шт"),
     ("Алерты: реакция", "В срок", "t", "alerts_in_time_pct", "%"),
@@ -597,6 +616,8 @@ def build_router(factory: async_sessionmaker[AsyncSession]) -> APIRouter:
             ],
             "external": proc.get("external") or [],
             "zero_sp_open": (proc.get("zero_sp_plan") or {}).get("open_list") or [],
+            "estimate_off": (proc.get("estimate") or {}).get("list") or [],
+            "poker_spread": (proc.get("poker") or {}).get("list") or [],
             "bugs": (proc.get("bugs") or {}).get("list") or [],
             "bugs_open": (proc.get("bugs") or {}).get("open_list") or [],
             "punted": (proc.get("punted") or {}).get("list") or [],

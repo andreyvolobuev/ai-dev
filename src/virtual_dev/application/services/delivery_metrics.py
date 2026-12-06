@@ -303,3 +303,45 @@ def debt_backlog(raw: list[dict[str, Any]], at: datetime) -> dict[str, Any]:
         out[f"{kind}_open"] = len(ages)
         out[f"{kind}_age_median"] = _median(ages)
     return out
+
+
+# ------------------------------------------------------------ estimate accuracy
+ESTIMATE_TOLERANCE = 1.5  # fact within x1.5 of the estimate either way is "accurate"
+
+
+def estimate_accuracy(
+    outcomes: list[IssueOutcome], details: dict[str, IssueDetail], *, hours_per_sp: float, jira_url: str,
+    zero_sp_labels: tuple[str, ...] = ("analytics", "dm-qa", "dm-duty"),
+) -> dict[str, Any]:
+    """Closed estimated issues: logged hours / 6 vs the SP agreed on the planning poker.
+
+    Issues with no time logged are left out (counted apart): there the gap is
+    missing worklogs, not a wrong estimate.
+    """
+    ratios: list[float] = []
+    off: list[dict[str, Any]] = []
+    no_hours = 0
+    for o in outcomes:
+        d = details.get(o.key)
+        sp = o.sp_initial
+        if o.outcome != "done" or d is None or not sp or any(lb in d.labels for lb in zero_sp_labels):
+            continue
+        hours = sum(w.hours for w in d.worklogs)
+        if hours <= 0:
+            no_hours += 1
+            continue
+        fact = hours / hours_per_sp
+        ratio = fact / sp
+        ratios.append(ratio)
+        if ratio > ESTIMATE_TOLERANCE or ratio < 1 / ESTIMATE_TOLERANCE:
+            off.append({"key": o.key, "title": o.summary, "url": f"{jira_url}/browse/{o.key}",
+                        "assignee": o.assignee, "sp": sp, "fact_sp": round(fact, 1), "ratio": round(ratio, 1)})
+    n = len(ratios)
+    return {
+        "closed": n,
+        "accurate": n - len(off),
+        "accurate_pct": round(100.0 * (n - len(off)) / n, 1) if n else None,
+        "ratio_median": round(statistics.median(ratios), 2) if ratios else None,
+        "no_hours": no_hours,
+        "list": sorted(off, key=lambda x: -abs(x["ratio"] - 1)),
+    }

@@ -127,40 +127,46 @@ def _link(base_url: str, team: str, post_id: str) -> str:
 
 # ------------------------------------------------------------ requests
 def request_stats(
-    posts: dict[str, dict[str, Any]], *, start: datetime, end: datetime, now: datetime,
+    channels: dict[str, dict[str, dict[str, Any]]], *, start: datetime, end: datetime, now: datetime,
     team_ids: set[str], bot_ids: set[str], usernames: dict[str, str],
     base_url: str, team_name: str,
 ) -> dict[str, Any]:
-    """Requests to the team from outside: time to the first answer of the team."""
-    replies = _replies(posts)
+    """Requests to the team from outside, over every request channel: time to the team's first answer."""
     waits: list[float] = []
-    in_time = with_task = 0
+    in_time = with_task = n = 0
     rows: list[dict[str, Any]] = []
-    roots = [
-        p for p in _roots(posts, start, end)
-        if str(p.get("user_id")) not in team_ids and str(p.get("user_id")) not in bot_ids
-        and not ((p.get("props") or {}).get("from_bot"))
-    ]
-    for p in roots:
-        at = _dt(int(p["create_at"]))
-        thread = replies.get(str(p["id"]), [])
-        first, who = _first_reaction(p, thread, lambda uid: uid in team_ids, emoji=False)
-        wh = work_hours_between(at, first) if first else work_hours_between(at, min(now, end + timedelta(days=30)))
-        if first is not None:
-            waits.append(wh)
-        ok = first is not None and wh <= REQUEST_NORM_WH
-        in_time += ok
-        task = any(_TASK_RE.search(str(x.get("message") or "")) for x in [p, *thread])
-        with_task += task
-        if not ok:
-            rows.append({
-                "author": usernames.get(str(p.get("user_id")), ""),
-                "created": at.astimezone(MSK).strftime("%Y-%m-%d %H:%M"),
-                "title": _title(p), "url": _link(base_url, team_name, str(p["id"])),
-                "answer_wh": round(wh, 1) if first else None,
-                "answered_by": usernames.get(who, ""),
-            })
-    n = len(roots)
+    per_channel: dict[str, dict[str, int]] = {}
+    for name, posts in channels.items():
+        replies = _replies(posts)
+        roots = [
+            p for p in _roots(posts, start, end)
+            if str(p.get("user_id")) not in team_ids and str(p.get("user_id")) not in bot_ids
+            and not ((p.get("props") or {}).get("from_bot"))
+        ]
+        stat = per_channel.setdefault(name, {"total": 0, "in_time": 0})
+        for p in roots:
+            n += 1
+            stat["total"] += 1
+            at = _dt(int(p["create_at"]))
+            thread = replies.get(str(p["id"]), [])
+            first, who = _first_reaction(p, thread, lambda uid: uid in team_ids, emoji=False)
+            wh = work_hours_between(at, first) if first else work_hours_between(at, min(now, end + timedelta(days=30)))
+            if first is not None:
+                waits.append(wh)
+            ok = first is not None and wh <= REQUEST_NORM_WH
+            in_time += ok
+            stat["in_time"] += ok
+            task = any(_TASK_RE.search(str(x.get("message") or "")) for x in [p, *thread])
+            with_task += task
+            if not ok:
+                rows.append({
+                    "channel": name,
+                    "author": usernames.get(str(p.get("user_id")), ""),
+                    "created": at.astimezone(MSK).strftime("%Y-%m-%d %H:%M"),
+                    "title": _title(p), "url": _link(base_url, team_name, str(p["id"])),
+                    "answer_wh": round(wh, 1) if first else None,
+                    "answered_by": usernames.get(who, ""),
+                })
     return {
         "total": n,
         "answered": len(waits),
@@ -169,7 +175,65 @@ def request_stats(
         "first_answer_wh_median": _median(waits),
         "with_task": with_task,
         "with_task_pct": round(100.0 * with_task / n, 1) if n else None,
+        "per_channel": per_channel,
         "late_list": sorted(rows, key=lambda r: r["created"], reverse=True),
+    }
+
+
+# ------------------------------------------------------------ planning poker
+_RESULT_RE = re.compile(r"Все оценки получены", re.I)
+_VOTE_RE = re.compile(r"@([\w.\-]+)\s+(\d+(?:[.,]\d+)?)")
+_KEY_RE = re.compile(r"\b((?:DM|BOTS)-\d+)\b")
+SPREAD_RATIO = 3.0
+SPREAD_FLOOR = 0.5  # a 0 vote counts as 0.5: "0 vs 1" is not an infinite spread
+
+
+def poker_stats(
+    posts: dict[str, dict[str, Any]], *, start: datetime, end: datetime,
+    base_url: str, team_name: str, jira_url: str = "https://jira.2gis.ru",
+) -> dict[str, Any]:
+    """Planning-poker rounds finished in [start, end): how many had a big spread of votes.
+
+    A round is a root post with a task key; the poker bot posts «Все оценки
+    получены. Результаты: @login N ...» in its thread (again after a re-vote:
+    the last result counts). Big spread = max vote / min vote ≥ 3.
+    """
+    results: dict[str, dict[str, Any]] = {}
+    for p in posts.values():
+        root = str(p.get("root_id") or "")
+        msg = str(p.get("message") or "")
+        if not root or not _RESULT_RE.search(msg):
+            continue
+        at = _dt(int(p.get("create_at") or 0))
+        if not (start <= at < end):
+            continue
+        votes = {login: float(v.replace(",", ".")) for login, v in _VOTE_RE.findall(msg)}
+        if len(votes) < 2:
+            continue
+        prev = results.get(root)
+        if prev is None or at > prev["at"]:
+            results[root] = {"at": at, "votes": votes}
+    rows: list[dict[str, Any]] = []
+    big = 0
+    for root, r in results.items():
+        vals = list(r["votes"].values())
+        ratio = max(vals) / max(min(vals), SPREAD_FLOOR)
+        m = _KEY_RE.search(str((posts.get(root) or {}).get("message") or ""))
+        key = m.group(1) if m else ""
+        flagged = ratio >= SPREAD_RATIO
+        big += flagged
+        if flagged:
+            rows.append({
+                "key": key, "url": f"{jira_url}/browse/{key}" if key else _link(base_url, team_name, root),
+                "votes": ", ".join(f"@{k} {v:g}" for k, v in sorted(r["votes"].items(), key=lambda kv: kv[1])),
+                "ratio": round(ratio, 1), "date": r["at"].astimezone(MSK).strftime("%Y-%m-%d"),
+            })
+    total = len(results)
+    return {
+        "rounds": total,
+        "big_spread": big,
+        "big_spread_pct": round(100.0 * big / total, 1) if total else None,
+        "list": sorted(rows, key=lambda x: -x["ratio"]),
     }
 
 

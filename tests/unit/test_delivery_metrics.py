@@ -164,7 +164,7 @@ def test_request_stats() -> None:
         "j": {"id": "j", "user_id": "ext", "create_at": _ms(t0), "message": "", "type": "system_join_channel"},
     }
     r = duty_metrics.request_stats(
-        posts, start=t0 - timedelta(days=1), end=t0 + timedelta(days=1), now=t0 + timedelta(days=1),
+        {"team-data-mining": posts}, start=t0 - timedelta(days=1), end=t0 + timedelta(days=1), now=t0 + timedelta(days=1),
         team_ids={"dev"}, bot_ids=set(), usernames={"ext": "e.x"}, base_url="https://mm", team_name="t",
     )
     # Emoji is not an answer to the customer: r2 stays unanswered.
@@ -213,3 +213,34 @@ def test_zero_sp_plan_counts_tasks() -> None:
     outs = [_o("A"), _o("Q", outcome="not_done"), _o("D"), _o("X")]
     r = zero_sp_plan(outs, details, "j")
     assert r["planned"] == 2 and r["done"] == 1 and r["open_list"][0]["key"] == "Q"
+
+
+def test_poker_big_spread_uses_last_result() -> None:
+    t0 = datetime(2026, 12, 2, 12, tzinfo=MSK)
+    res = "Все оценки получены. Результаты:\n```\n@a.kuchin {} @d.gorbunov 2 @m.stepanov {}\n```"
+    posts = {
+        "r1": {"id": "r1", "create_at": _ms(t0), "message": "[DM-3933](https://jira/browse/DM-3933) @x"},
+        "p1": {"id": "p1", "root_id": "r1", "create_at": _ms(t0 + timedelta(hours=1)), "message": res.format(0.5, 3)},
+        "r2": {"id": "r2", "create_at": _ms(t0), "message": "[DM-1](x)"},
+        "p2": {"id": "p2", "root_id": "r2", "create_at": _ms(t0 + timedelta(hours=1)), "message": res.format(0, 3)},
+        "p3": {"id": "p3", "root_id": "r2", "create_at": _ms(t0 + timedelta(hours=2)), "message": res.format(1, 2)},
+    }
+    r = duty_metrics.poker_stats(posts, start=t0 - timedelta(days=1), end=t0 + timedelta(days=1),
+                                 base_url="https://mm", team_name="t", jira_url="j")
+    assert r["rounds"] == 2 and r["big_spread"] == 1
+    assert r["list"][0]["key"] == "DM-3933" and r["list"][0]["ratio"] == 6.0
+
+
+def test_estimate_accuracy() -> None:
+    from virtual_dev.application.services.delivery_metrics import estimate_accuracy
+    from virtual_dev.application.services.sprint_metrics import Worklog
+
+    det = {
+        "A": IssueDetail(key="A", worklogs=(Worklog(day="2026-12-01", hours=12),)),  # 2 SP fact, est 2
+        "B": IssueDetail(key="B", worklogs=(Worklog(day="2026-12-01", hours=30),)),  # 5 SP fact, est 2
+        "C": IssueDetail(key="C"),  # no hours
+        "Q": IssueDetail(key="Q", labels=("dm-qa",), worklogs=(Worklog(day="2026-12-01", hours=6),)),
+    }
+    r = estimate_accuracy([_o("A"), _o("B"), _o("C"), _o("Q")], det, hours_per_sp=6, jira_url="j")
+    assert r["closed"] == 2 and r["accurate"] == 1 and r["no_hours"] == 1
+    assert r["list"][0]["key"] == "B" and r["list"][0]["ratio"] == 2.5

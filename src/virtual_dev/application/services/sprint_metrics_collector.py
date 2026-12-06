@@ -33,6 +33,7 @@ from virtual_dev.application.services.delivery_metrics import (
     bugs,
     burndown_evenness,
     debt_backlog,
+    estimate_accuracy,
     punted_by_status,
 )
 from virtual_dev.application.services.process_metrics import (
@@ -62,7 +63,7 @@ from virtual_dev.infrastructure.db.models import SprintMetricsRow
 _MSK = timezone(timedelta(hours=3))
 
 # Bump when the computation changes: closed sprints get recomputed once.
-METRICS_VERSION = 12
+METRICS_VERSION = 13
 
 _REPORT_BUCKETS = (
     "completedIssues",
@@ -110,7 +111,11 @@ class _ChatHistorySource(Protocol):
 # Where the team is asked for help, and the channels the duty watches
 # (DM process «Работа с алертами», Dec 2026). The general Krusenstern
 # channel is reported apart: it must simply be empty.
-REQUESTS_CHANNEL = "team-data-mining"
+# Where customers ask DM; the team owes an answer in 4 working hours in each
+# (team-data-mining: everything, feature-parsing-schedules-ppnot: the PTS
+# transport source, feature-parser-ui: the Krusenstern UI).
+REQUEST_CHANNELS = ("team-data-mining", "feature-parsing-schedules-ppnot", "feature-parser-ui")
+POKER_CHANNEL = "dm-planning-poker"
 # data-mining-help is the team's private discussion of a request, not an
 # alert and not an answer to the customer: it is not read here.
 DUTY_CHANNELS = ("data-mining-alerts", "dm-sources-alerts", "pts-alerts", "sd-bots-alerts")
@@ -405,6 +410,7 @@ class SprintMetricsCollector:
             out["punted"] = punted_by_status(metrics.issues, details, at=at_punt, jira_url=self._jira_url)
             out.update(self._chat_metrics(start_dt, end_dt, now))
         out["zero_sp_plan"] = zero_sp_plan(metrics.issues, details, self._jira_url)
+        out["estimate"] = estimate_accuracy(metrics.issues, details, hours_per_sp=6.0, jira_url=self._jira_url)
         if not active:
             prev = self._prev_process.get(sprint.id) or {}
             for key in SNAPSHOT_KEYS:
@@ -447,7 +453,7 @@ class SprintMetricsCollector:
         mm = self._mm
         channels: dict[str, dict[str, dict[str, Any]]] = {}
         unavailable: list[str] = []
-        for name in (REQUESTS_CHANNEL, *self._duty_channels):
+        for name in (*REQUEST_CHANNELS, POKER_CHANNEL, *self._duty_channels):
             try:
                 channels[name] = await asyncio.to_thread(mm.posts_since, name, since)
             except Exception as exc:
@@ -490,10 +496,15 @@ class SprintMetricsCollector:
         out: dict[str, Any] = {}
         common = {"bot_ids": c["bot_ids"], "usernames": c["usernames"],
                   "base_url": mm.base_url, "team_name": mm.team}
-        if REQUESTS_CHANNEL in c["channels"]:
+        req = {k: v for k, v in c["channels"].items() if k in REQUEST_CHANNELS}
+        if req:
             out["requests"] = duty_metrics.request_stats(
-                c["channels"][REQUESTS_CHANNEL], start=start, end=end, now=now,
-                team_ids=c["team_ids"], **common,
+                req, start=start, end=end, now=now, team_ids=c["team_ids"], **common,
+            )
+        if POKER_CHANNEL in c["channels"]:
+            out["poker"] = duty_metrics.poker_stats(
+                c["channels"][POKER_CHANNEL], start=start, end=end,
+                base_url=mm.base_url, team_name=mm.team, jira_url=self._jira_url,
             )
         duty = {k: v for k, v in c["channels"].items() if k in self._duty_channels}
         if duty:
