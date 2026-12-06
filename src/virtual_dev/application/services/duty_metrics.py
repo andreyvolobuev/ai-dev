@@ -248,6 +248,8 @@ def alert_stats(
     per_channel: dict[str, int] = {}
     late: list[dict[str, Any]] = []
     unhandled: list[dict[str, Any]] = []
+    no_status_list: list[dict[str, Any]] = []
+    reacted = 0
     horizon = min(now, end)
 
     def is_person(uid: str) -> bool:
@@ -266,6 +268,7 @@ def alert_stats(
             wh = work_hours_between(at, first) if first else work_hours_between(at, horizon)
             if first is not None:
                 waits.append(wh)
+                reacted += 1
             ok = first is not None and wh <= norm
             due_passed = wh > norm
             in_time += ok
@@ -284,8 +287,11 @@ def alert_stats(
                 no_status += 1
                 task = any(_TASK_RE.search(str(x.get("message") or "")) for x in [p, *thread])
                 age = (now - at).total_seconds() / 86400
-                if age > STALE_DAYS and not task:
+                stale = age > STALE_DAYS and not task
+                if stale:
                     unhandled.append({**row, "age_days": round(age, 1)})
+                no_status_list.append({**row, "age_days": round(age, 1), "task": "да" if task else "нет",
+                                       "stale": "старше 7 дн. без задачи" if stale else ""})
     weeks = max(work_days_count(start, end) / 5.0, 0.2)
     return {
         "total": total,
@@ -293,11 +299,13 @@ def alert_stats(
         "per_channel": per_channel,
         "in_time": in_time,
         "in_time_pct": round(100.0 * in_time / total, 1) if total else None,
+        "reacted": reacted,
         "reaction_wh_median": _median(waits),
         "no_status": no_status,
         "stale": len(unhandled),
         "late_list": sorted(late, key=lambda r: r["created"], reverse=True)[:300],
         "stale_list": sorted(unhandled, key=lambda r: -r["age_days"])[:300],
+        "no_status_list": sorted(no_status_list, key=lambda r: -r["age_days"])[:300],
     }
 
 

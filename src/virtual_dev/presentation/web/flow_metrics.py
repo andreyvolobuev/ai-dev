@@ -769,7 +769,8 @@ def sprint_kpi(rows: list[SprintMetricsRow], cur: SprintMetricsRow) -> list[dict
         out.append(_row("Дежурство", "Алерты с реакцией в срок", al.get("in_time_pct"), "%",
                         "от 95%", duty(_status(al.get("in_time_pct"), lambda x: x >= 95, lambda x: x >= 80)),
                         f"Реакция человека за 4 раб. ч (пришёл вне рабочего времени - за 2 раб. ч утра). "
-                        f"Всего {al.get('total')}, медиана реакции {al.get('reaction_wh_median')} раб. ч"
+                        f"Отреагировали на {al.get('reacted', '-')} из {al.get('total')}, из них медианно "
+                        f"за {al.get('reaction_wh_median')} раб. ч"
                         + (f". Нет доступа к: {', '.join(miss)}" if miss else "")))
         out.append(_row("Дежурство", "Алерты без статуса ✅ или 🏗", al.get("no_status"), "шт", "0",
                         duty(_zero(al.get("no_status"))),
@@ -1170,6 +1171,7 @@ def build_router(factory: async_sessionmaker[AsyncSession]) -> APIRouter:
             "requests_late": (proc.get("requests") or {}).get("late_list") or [],
             "alerts_late": (proc.get("alerts") or {}).get("late_list") or [],
             "alerts_stale": (proc.get("alerts") or {}).get("stale_list") or [],
+            "alerts_no_status": (proc.get("alerts") or {}).get("no_status_list") or [],
             "retro_open": (proc.get("retro") or {}).get("open_list") or [],
         }
         if kind not in sources:
