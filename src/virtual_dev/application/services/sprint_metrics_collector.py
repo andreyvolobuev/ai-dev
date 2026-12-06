@@ -500,27 +500,20 @@ class SprintMetricsCollector:
 
     # -- quarter -------------------------------------------------------------
     async def _quarters(self) -> None:
-        """DM block of the current and the previous quarter; freezes the plan at the start."""
+        """DM block of the current and the previous quarter."""
         today = self._today or date.today()
         cur = quarter_metrics.quarter_of(today)
         ids = await asyncio.to_thread(self._client.field_ids_by_name, list(quarter_metrics.FIELDS.values()))
         fids = {k: ids.get(v, "") for k, v in quarter_metrics.FIELDS.items()}
         fields = ["summary", "status", *[v for v in fids.values() if v]]
-        async with session_scope(self._session_factory) as session:
-            stored = {r.quarter: r for r in (await session.execute(select(QuarterMetricsRow))).scalars()}
         for q in (quarter_metrics.shift(cur, -1), cur):
             raw = await asyncio.to_thread(self._client.raw_search, quarter_metrics.jql(q), fields)
             issues = [quarter_metrics.normalize(i, fids) for i in raw]
             name = quarter_metrics.label(q)
-            prev = stored.get(name)
-            plan: dict[str, float] | None = (
-                {str(k): float(v) for k, v in prev.plan_json.items() if isinstance(v, (int, float))}
-                if prev is not None and prev.plan_json else None
-            )
-            plan_at = prev.plan_at if prev is not None else None
-            if plan is None and q == cur and (today - quarter_metrics.quarter_start(q)).days <= 7:
-                plan = quarter_metrics.plan_from_issues(issues, q)
-                plan_at = datetime.now(UTC)
+            # Plan = the «да» section of the quarter in structure 395 (SD Roadmap Challenge):
+            # SD Challenge Ok = да and Q in Dev Quarters. It does not change after the challenge.
+            plan = quarter_metrics.plan_from_issues(issues, q)
+            plan_at = datetime.now(UTC)
             report = quarter_metrics.quarter_report(
                 issues, q, today=today, plan=plan, jira_url=self._jira_url,
             )

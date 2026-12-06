@@ -542,8 +542,8 @@ class SprintMetricsRow(Base):
 class QuarterMetricsRow(Base):
     """DM block of the quarter results, one row per quarter («2026 Q4»).
 
-    ``plan_json`` is the quarter plan frozen by the collector at the start of
-    the quarter ({PLN key: DM SP}); empty when the bot started too late.
+    ``plan_json`` is the quarter plan ({PLN key: DM SP}) as of ``plan_at``:
+    the «да» section of the quarter in structure 395.
     """
 
     __tablename__ = "quarter_metrics"

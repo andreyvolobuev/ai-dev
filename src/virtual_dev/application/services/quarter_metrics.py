@@ -11,9 +11,11 @@ Pure computation over PLN issues, no I/O. Follows Confluence «Правила
   to ship this Q» needs a manual mark and is not split out.
 * **commitment** (обязательство) — base minus planned multi-quarter issues
   (Dev Quarters has Q and a later quarter).
+* **plan** — the «да» section of the quarter in structure 395 (SD Roadmap
+  Challenge): SD Challenge Ok = да and Q in Dev Quarters. The structure does
+  not change after the challenge, so it is read live.
 * **balance** — plan − dropped + leftovers from past Q + added after the
-  challenge + estimate changes = base. Needs the plan frozen after the
-  challenge; without it the balance is not shown.
+  challenge + estimate changes = base.
 * **slips** — a 😐 in the summary and closed after Q (mild: in the first
   month of the next Q) or not closed at all (strong).
 * **Roadmap Delivery Rate** — PLN of the commitment closed entirely (Done).
@@ -246,11 +248,7 @@ def quarter_report(
 
 
 def plan_from_issues(issues: list[dict[str, Any]], q: tuple[int, int]) -> dict[str, float]:
-    """Plan of Q as Jira shows it now: PLN that passed the challenge with Q in Dev Quarters.
-
-    Valid only right after the challenge (the collector freezes it at the
-    start of the quarter); later the live state already holds the facts.
-    """
+    """Plan of Q: the «да» section of Q in structure 395 (challenge passed, Q in Dev Quarters)."""
     return {
         i["key"]: i["sp"] for i in issues
         if q in _qs(i) and not i["title"].lower().startswith("капасити")
