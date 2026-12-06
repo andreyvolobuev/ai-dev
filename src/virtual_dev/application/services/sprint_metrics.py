@@ -370,7 +370,15 @@ def _before(a: SprintRef, b: SprintRef) -> bool:
 
 
 def _accumulate(dev: DevMetrics, issue: IssueOutcome) -> None:
+    # Closed before the sprint started (Jira: completed in another sprint): not a promise
+    # of this sprint, so neither planned nor done nor punted here.
+    if issue.outcome == "done_elsewhere":
+        return
     sp = issue.sp_initial or 0.0
+    # Mid-sprint additions are often estimated only later: their SP is the estimate at
+    # the close. The plan keeps the estimate at the start.
+    if not issue.planned:
+        sp = issue.sp_current if issue.sp_current is not None else sp
     if issue.planned:
         dev.planned_count += 1
         dev.planned_sp += sp

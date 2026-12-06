@@ -46,7 +46,7 @@ QA_BUG_LABEL = "dm-qa-bug"
 BUGS_JQL = (
     'project in (DM, BOTS) AND (issuetype = "Ошибка" OR labels in (dm-prod-bug, dm-qa-bug)) '
     'AND ((created >= "{start}" AND created < "{end}") OR (resolved >= "{start}" AND resolved < "{end}") '
-    'OR resolution = Unresolved)'
+    'OR resolution = Unresolved OR (created < "{end}" AND resolved >= "{end}"))'
 )
 # Estimated and not closed, outside the running sprint (future sprints count).
 BACKLOG_READY_JQL = (
@@ -177,8 +177,10 @@ def bugs(
         if d.resolved is not None and start <= d.resolved < end:
             closed += 1
             closed_sp += d.story_points or 0.0
-        if d.resolved is None and d.created is not None and d.created < end:
-            open_now.append({**row, "age_wd": _wd_between(d.created, min(now, end))})
+        # Open at the sprint's end (now, while it runs): a bug closed later still counts.
+        at = min(now, end)
+        if d.created is not None and d.created < at and (d.resolved is None or d.resolved >= at):
+            open_now.append({**row, "age_wd": _wd_between(d.created, at)})
     return {
         "prod": prod,
         "prod_urgent": urgent,
@@ -210,7 +212,7 @@ def punted_by_status(
         rec["sp"] += o.sp_initial or 0.0
         items.append({
             "key": o.key, "title": o.summary, "url": f"{jira_url}/browse/{o.key}",
-            "assignee": o.assignee, "status": g, "sp": o.sp_initial,
+            "assignee": o.assignee, "status": g, "sp": o.sp_initial, "sprints": o.sprints_count,
             "how": "убрали из спринта" if o.outcome == "removed" else "не закрыли",
         })
     order = {s: i for i, s in enumerate(STATUS_ORDER)}

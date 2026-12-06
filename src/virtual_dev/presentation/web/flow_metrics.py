@@ -308,7 +308,8 @@ def _accounted_days(start: date, today: date) -> list[date]:
     return out
 
 
-def expected_by_queue(issues: list[dict[str, Any]], days: float) -> float:
+def expected_by_queue(issues: list[dict[str, Any]], days: float,
+                      capacity: dict[str, float] | None = None) -> float:
     """SP of planned tasks that would be closed after ``days`` working days if each person
     did their own tasks one by one, smallest first, 1 SP ≈ 1 working day (6 hours).
 
@@ -317,15 +318,16 @@ def expected_by_queue(issues: list[dict[str, Any]], days: float) -> float:
     queues: dict[str, list[float]] = {}
     for it in issues:
         sp = _num(it.get("sp_initial"))
-        if not it.get("planned") or not sp or sp <= 0:
+        if not it.get("planned") or not sp or sp <= 0 or it.get("outcome") == "done_elsewhere":
             continue
         queues.setdefault(str(it.get("assignee") or "-"), []).append(sp)
     total = 0.0
-    for sizes in queues.values():
+    for who, sizes in queues.items():
+        limit = (capacity or {}).get(who, days)  # SP this person could do by now
         spent = 0.0
         for sp in sorted(sizes):
             spent += sp
-            if spent > days + 1e-9:
+            if spent > limit + 1e-9:
                 break
             total += sp
     return total
@@ -340,7 +342,14 @@ def pace_pct(row: SprintMetricsRow, t: dict[str, Any]) -> float | None:
     msk = timezone(timedelta(hours=3))
     start = row.start_at.astimezone(msk).date()
     today = datetime.now(msk).date()
-    expected = expected_by_queue(row.issues_json or [], len(_accounted_days(start, today)))
+    days = len(_accounted_days(start, today))
+    # Each person's own capacity by now: available hours on the days already logged
+    # (absences and personal norms, e.g. 4 h a day) / 6 hours per SP.
+    capacity = {str(d.get("assignee")): float(d["covered_avail_h"]) / HOURS_PER_SP
+                for d in row.developers_json or []
+                if d.get("assignee") != TEAM_LOGIN and isinstance(d.get("covered_avail_h"), (int, float))
+                and d.get("absences_known")}
+    expected = expected_by_queue(row.issues_json or [], days, capacity)
     if not expected:
         return None
     return round(100.0 * (_num(t.get("done_planned_sp")) or 0) / expected, 1)
@@ -392,6 +401,7 @@ def pipeline_row(row: SprintMetricsRow, typical_sp: float | None = None) -> dict
         # Mid-sprint additions in SP: their share of the sprint and how much of them got done.
         "added_sp_pct": _pct(t.get("added_sp"), (t.get("planned_sp") or 0) + (t.get("added_sp") or 0)),
         "added_done_pct": _pct(t.get("done_added_sp"), t.get("added_sp")),
+        "unplanned_pct": t.get("unplanned_pct"),  # share of logged hours on work outside the plan
         "active": row.state == "active",
     }
 
@@ -503,6 +513,9 @@ def process_row(row: SprintMetricsRow) -> dict[str, Any]:
         "bus_pct": t.get("bus_pct"),
         "tech_pct": t.get("tech_pct"),
         "sup_pct": t.get("sup_pct"),
+        "other_pct": (None if t.get("bus_pct") is None else
+                      round(max(0.0, 100 - (t.get("bus_pct") or 0) - (t.get("tech_pct") or 0)
+                                - (t.get("sup_pct") or 0)), 1)),
     }
 
 
@@ -650,8 +663,10 @@ def sprint_kpi(rows: list[SprintMetricsRow], cur: SprintMetricsRow) -> list[dict
                     p["scope_violations"], "шт", "0", _zero(p["scope_violations"]),
                     "Добавлены после старта без Blocker/Critical или без метки dm-tl-approved "
                     "от тимлида/техлида. Не считаются dm-qa и analytics. Список внизу"))
-    out.append(_row("Ведение спринта", "Задачи в работе без движения > 3 раб. дн.", len(proc.get("stale") or []),
-                    "шт", "0", _status(len(proc.get("stale") or []), lambda x: x == 0, lambda x: x <= 3),
+    # Known only while a sprint runs (kept at its close); older sprints have no data.
+    stale_n = len(proc["stale"]) if isinstance(proc.get("stale"), list) else None
+    out.append(_row("Ведение спринта", "Задачи в работе без движения > 3 раб. дн.", stale_n,
+                    "шт", "0", _status(stale_n, lambda x: x == 0, lambda x: x <= 3),
                     "In Progress / In Review / Testing без смены статуса и списания времени. Список внизу"))
     ev = proc.get("evenness") or {}
     if ev.get("max_pct") is not None:
@@ -686,10 +701,15 @@ def sprint_kpi(rows: list[SprintMetricsRow], cur: SprintMetricsRow) -> list[dict
                         f"Раунды покера, где максимальная оценка в 3 раза и больше минимальной: задача "
                         f"непонятна команде. Всего раундов {pk.get('rounds')}. Список внизу"))
     # -- daily ------------------------------------------------------------
-    out.append(_row("Дейли", "Время, списанное в Jira, от доступного", p["visible_pct"], "%", "от 80%",
-                    visibility_status(p["visible_pct"], p["covered_days"]),
-                    f"Остальное - работа мимо доски: {p['invisible_hours']} ч. "
-                    f"Доступно = рабочие дни минус отпуск x 6 ч (норма списания в день); учтено дней: {p['covered_days']}"))
+    known = t.get("absences_known", True)
+    row = _row("Дейли", "Время, списанное в Jira, от доступного", p["visible_pct"], "%", "от 80%",
+               visibility_status(p["visible_pct"], p["covered_days"]) if known else None,
+               f"Остальное - работа мимо доски: {p['invisible_hours']} ч. "
+               f"Доступно = рабочие дни минус отпуска и больничные x 6 ч (норма списания в день); "
+               f"учтено дней: {p['covered_days']}")
+    if not known:  # Planeta did not answer: the available time may be too big
+        row["norm_note"] = "нет данных об отпусках"
+    out.append(row)
     # -- grooming ---------------------------------------------------------
     out.append(_row("Груминг", "Задачи спринта не по DoR", t.get("dor_violations"), "шт", "0",
                     _status(t.get("dor_violations"), lambda x: x == 0, lambda x: x <= 5),
@@ -839,6 +859,7 @@ TREND_SERIES: list[tuple[str, str, str, str, str]] = [
     ("Ретро", "Переехавшие", "t", "retro_carried", "шт"),
     ("Ретро", "Закрытые", "t", "retro_closed", "шт"),
     ("Баланс", "bus", "t", "bus_pct", "%"),
+    ("Баланс", "без метки", "t", "other_pct", "%"),
     ("Баланс", "tech", "t", "tech_pct", "%"),
     ("Баланс", "sup", "t", "sup_pct", "%"),
     ("Цели спринта", "Закрыто целей", "t", "goal_pct", "%"),
@@ -849,6 +870,7 @@ TREND_SERIES: list[tuple[str, str, str, str, str]] = [
     ("Вылеты", "Ожидание", "t", "punted_waiting_sp", "SP"),
     ("Влёты: SP", "Доля SP на влёты", "p", "added_sp_pct", "%"),
     ("Влёты: SP", "Закрыто из влетевших", "p", "added_done_pct", "%"),
+    ("Влёты: SP", "Доля часов на влёты", "p", "unplanned_pct", "%"),
     ("Время в статусах", "In Progress, P85", "t", "status_ip_p85", "дн."),
     ("Время в статусах", "Review, P85", "t", "status_review_p85", "дн."),
     ("Время в статусах", "Test, P85", "t", "status_test_p85", "дн."),
@@ -977,7 +999,8 @@ MEDIAN_CONTEXT: dict[str, Callable[[Medians], str | None]] = {
     "logged_hours": lambda med: (None if med.get("visible_pct") is None
                                  else f"{med['visible_pct']:.0f}% доступного"),
     "invisible_hours": _part("invisible_hours", ["logged_hours", "invisible_hours"], "времени"),
-    "retro_closed": _part("retro_closed", ["retro_new"], "новых"),
+    "retro_closed": lambda med: (None if med.get("retro_new") is None or med.get("retro_closed") is None
+                                 else f"закрыто {med['retro_closed']:g} из {med['retro_new']:g} новых"),
     **{k: _part(k, ["planned_sp"], "плана")
        for k in ("punted_todo_sp", "punted_progress_sp", "punted_review_sp", "punted_test_sp",
                  "punted_waiting_sp")},
@@ -998,7 +1021,7 @@ MEDIAN_DIRS: dict[str, Direction] = {
     "tech_open": "down", "sup_open": "down", "requests_in_time_pct": "up", "requests_wh": "down",
     "estimate_accurate_pct": "up", "poker_big_spread": "down",
     "alerts_per_week": "down", "alerts_no_status": "down", "alerts_in_time_pct": "up",
-    "added_sp_pct": "down", "added_done_pct": "up", "status_ip_p85": "down",
+    "added_sp_pct": "down", "added_done_pct": "up", "unplanned_pct": "down", "other_pct": "down", "status_ip_p85": "down",
     "status_review_p85": "down", "status_test_p85": "down", "wip_per_person": "down",
     "open_age_median": "down",
 }
@@ -1155,6 +1178,7 @@ def build_router(factory: async_sessionmaker[AsyncSession]) -> APIRouter:
             "review_no_review": rl.get("no_review") or [],
             "review_blocking": rl.get("blocking") or [],
             "review_empty_approvals": rl.get("empty_approvals") or [],
+            "review_open": rl.get("open") or [],
             "review_by_reviewer": rl.get("by_reviewer") or [],
             "dor": [
                 {"key": u.get("key"), "title": u.get("title"), "assignee": u.get("assignee"),

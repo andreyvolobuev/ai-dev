@@ -45,7 +45,7 @@ from virtual_dev.application.services.sprint_metrics import (
 )
 from virtual_dev.application.services.work_calendar import is_working_day
 
-_KEY_RE = re.compile(r"\b([A-Z][A-Z0-9]+-\d+)\b")
+_KEY_RE = re.compile(r"\b([A-Z][A-Z0-9]+-\d+)\b", re.IGNORECASE)  # branches are lower case: dm-1234
 _OWN_PROJECTS = ("DM", "BOTS")
 _URGENT = ("Blocker", "Critical")
 _KIND_LABELS = ("dmp-bus", "dmp-tech", "dmp-sup")
@@ -299,7 +299,7 @@ def enrich(
             continue
         # The rule is "one task - one MR": the key belongs in the title or the
         # branch; a ticket merely mentioned in the description does not count.
-        keys = sorted(set(_KEY_RE.findall(f"{mr.title} {mr.source_branch}")))
+        keys = sorted({k.upper() for k in _KEY_RE.findall(f"{mr.title} {mr.source_branch}")})
         own = [k for k in keys if k.split("-")[0] in _OWN_PROJECTS]
         in_sprint = [outcome[k] for k in own if k in outcome]
         if any(i.planned for i in in_sprint):

@@ -133,7 +133,7 @@ def request_stats(
 ) -> dict[str, Any]:
     """Requests to the team from outside, over every request channel: time to the team's first answer."""
     waits: list[float] = []
-    in_time = with_task = n = 0
+    in_time = with_task = n = pending = 0
     rows: list[dict[str, Any]] = []
     per_channel: dict[str, dict[str, int]] = {}
     for name, posts in channels.items():
@@ -154,6 +154,12 @@ def request_stats(
             if first is not None:
                 waits.append(wh)
             ok = first is not None and wh <= REQUEST_NORM_WH
+            if first is None and wh <= REQUEST_NORM_WH:
+                # Not answered yet, but the 4 hours have not run out: not judged yet.
+                n -= 1
+                stat["total"] -= 1
+                pending += 1
+                continue
             in_time += ok
             stat["in_time"] += ok
             task = any(_TASK_RE.search(str(x.get("message") or "")) for x in [p, *thread])
@@ -164,11 +170,13 @@ def request_stats(
                     "author": usernames.get(str(p.get("user_id")), ""),
                     "created": at.astimezone(MSK).strftime("%Y-%m-%d %H:%M"),
                     "title": _title(p), "url": _link(base_url, team_name, str(p["id"])),
-                    "answer_wh": round(wh, 1) if first else None,
+                    "answer_wh": round(wh, 2) if first else None,
+                    "answer": fmt_wh(wh) if first else "нет ответа",
                     "answered_by": usernames.get(who, ""),
                 })
     return {
         "total": n,
+        "pending": pending,
         "answered": len(waits),
         "in_time": in_time,
         "in_time_pct": round(100.0 * in_time / n, 1) if n else None,
@@ -237,6 +245,14 @@ def poker_stats(
     }
 
 
+def fmt_wh(wh: float | None) -> str:
+    """Working hours as «4 ч 01 мин»: tenths hide a miss of a few minutes."""
+    if wh is None:
+        return ""
+    minutes = int(round(wh * 60))
+    return f"{minutes // 60} ч {minutes % 60:02d} мин"
+
+
 # ------------------------------------------------------------ alerts
 def alert_stats(
     channels: dict[str, dict[str, dict[str, Any]]], *, start: datetime, end: datetime, now: datetime,
@@ -249,7 +265,7 @@ def alert_stats(
     late: list[dict[str, Any]] = []
     unhandled: list[dict[str, Any]] = []
     no_status_list: list[dict[str, Any]] = []
-    reacted = 0
+    reacted = pending = 0
     horizon = min(now, end)
 
     def is_person(uid: str) -> bool:
@@ -271,6 +287,8 @@ def alert_stats(
                 reacted += 1
             ok = first is not None and wh <= norm
             due_passed = wh > norm
+            if first is None and not due_passed:
+                pending += 1  # the deadline has not passed yet: not judged yet
             in_time += ok
             status = any(
                 rc.get("emoji_name") in STATUS_EMOJI and is_person(str(rc.get("user_id") or ""))
@@ -279,7 +297,8 @@ def alert_stats(
             row = {
                 "channel": name, "created": at.astimezone(MSK).strftime("%Y-%m-%d %H:%M"),
                 "title": _title(p), "url": _link(base_url, team_name, str(p["id"])),
-                "reaction_wh": round(wh, 1) if first else None,
+                "reaction_wh": round(wh, 2) if first else None,
+                "reaction": fmt_wh(wh) if first else "нет реакции",
             }
             if not ok and due_passed:
                 late.append(row)
@@ -298,7 +317,8 @@ def alert_stats(
         "per_week": round(total / weeks, 1),
         "per_channel": per_channel,
         "in_time": in_time,
-        "in_time_pct": round(100.0 * in_time / total, 1) if total else None,
+        "pending": pending,
+        "in_time_pct": round(100.0 * in_time / (total - pending), 1) if total - pending else None,
         "reacted": reacted,
         "reaction_wh_median": _median(waits),
         "no_status": no_status,

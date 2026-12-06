@@ -280,3 +280,24 @@ def test_flow_times() -> None:
                    start=start, end=end, now=datetime(2026, 12, 4, 9, tzinfo=UTC))
     assert r["status_p85"]["Review"] == 1.0 and r["wip_per_person"] == 1.0
     assert r["open_age_median"] is not None
+
+
+def test_fmt_wh_and_not_code_files() -> None:
+    from virtual_dev.adapters.vcs.gitlab_activity import _NOT_CODE_RE
+    from virtual_dev.application.services.duty_metrics import fmt_wh
+
+    assert fmt_wh(4.02) == "4 ч 01 мин" and fmt_wh(0.5) == "0 ч 30 мин" and fmt_wh(None) == ""
+    for path in ("poetry.lock", "web/package-lock.json", "go.sum", "uv.lock", "api/x_pb2.py",
+                 "svc/x.pb.go", "src/generated/models.py", "app/migrations/0001_init.py",
+                 "migrations/versions/abc.py", "alembic/versions/0021.py"):
+        assert _NOT_CODE_RE.search(path), path
+    assert not _NOT_CODE_RE.search("src/parser/lockout.py")
+
+
+def test_bugs_open_at_the_sprint_end() -> None:
+    start = datetime(2026, 11, 16, tzinfo=UTC)
+    end = datetime(2026, 11, 30, tzinfo=UTC)
+    found = {"DM-1": IssueDetail(key="DM-1", issuetype="Ошибка", created=datetime(2026, 11, 1, tzinfo=UTC),
+                                 resolved=datetime(2026, 12, 3, tzinfo=UTC))}
+    r = bugs(found, start=start, end=end, now=datetime(2026, 12, 6, tzinfo=UTC), jira_url="j")
+    assert r["open"] == 1  # still open on 30.11, closed later

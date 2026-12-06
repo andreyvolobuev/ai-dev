@@ -91,21 +91,21 @@ def _outcome(key: str, planned: bool) -> IssueOutcome:
 
 
 def test_scope_rule() -> None:
-    start = _dt("2026-11-30T05:00:00")
+    start = _dt("2026-12-07T05:00:00")
     details = {
         # urgent and approved on the daily by the team lead: fine
         "DM-1": IssueDetail("DM-1", ("dmp-bus", "dm-tl-approved"), priority="Critical",
                             approved_by="an.volobuev",
-                            sprint_added=((7, "d.kozhevnikov", "2026-12-01T10:00:00.000+0300"),)),
+                            sprint_added=((7, "d.kozhevnikov", "2026-12-08T10:00:00.000+0300"),)),
         # added by a developer, not urgent, no approval
         "DM-2": IssueDetail("DM-2", ("dmp-sup",), priority="Major", has_thread_link=True,
-                            sprint_added=((7, "k.someone", "2026-12-02T10:00:00.000+0300"),)),
+                            sprint_added=((7, "k.someone", "2026-12-09T10:00:00.000+0300"),)),
         # urgent, but the developer put the label on themselves
         "DM-3": IssueDetail("DM-3", ("dmp-sup", "dm-tl-approved"), priority="Blocker",
                             approved_by="k.someone"),
         # QA and analytics tasks enter the sprint by design
         "DM-5": IssueDetail("DM-5", ("dm-qa",), priority="Major", creator="g.kostyuk",
-                            created=_dt("2026-12-03T10:00:00")),
+                            created=_dt("2026-12-10T10:00:00")),
         "DM-6": IssueDetail("DM-6", ("analytics",), priority="Major"),
         # BOTS follows the same rule
         "BOTS-1": IssueDetail("BOTS-1", (), priority="Blocker", project="BOTS"),
@@ -451,3 +451,11 @@ def test_review_rounds_blocking_share_empty_approvals_commenters() -> None:
     assert st["blocking_pct"] == 66.7 and st["empty_approvals_pct"] == 50.0
     assert st["lists"]["empty_approvals"][0]["approver"] == "m"
     assert st["commenters"] == 1 and st["rounds_p75"] == 2.0 and st["cycle_p75"] is not None
+
+
+def test_scope_rule_label_only_after_it_was_published() -> None:
+    d = {"DM-9": IssueDetail("DM-9", ("dmp-sup",), priority="Critical",
+                             sprint_added=((7, "k.someone", "2026-12-01T10:00:00.000+0300"),))}
+    rows = scope_changes(sprint_id=7, sprint_start=_dt("2026-11-30T05:00:00"),
+                         outcomes=[_outcome("DM-9", False)], details=d, leads=(), jira_url="j")
+    assert rows[0]["ok"]  # urgent, added before 05.12.2026 21:37 MSK: no label needed

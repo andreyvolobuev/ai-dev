@@ -64,7 +64,8 @@ from virtual_dev.infrastructure.db.models import SprintMetricsRow
 _MSK = timezone(timedelta(hours=3))
 
 # Bump when the computation changes: closed sprints get recomputed once.
-METRICS_VERSION = 18
+METRICS_VERSION = 19
+FINAL_AFTER = timedelta(days=1)  # a closed sprint is recounted for a day, then frozen
 
 _REPORT_BUCKETS = (
     "completedIssues",
@@ -75,7 +76,8 @@ _REPORT_BUCKETS = (
 
 
 class _MergeRequestSource(Protocol):
-    def merge_requests(self, authors: list[str], start: str, end: str) -> list[MergeRequestInfo]: ...
+    def merge_requests(self, authors: list[str], start: str, end: str,
+                       include_open: bool = False) -> list[MergeRequestInfo]: ...
 
     def discussions(self, project_id: int, iid: int) -> list[dict[str, Any]]: ...
 
@@ -122,7 +124,7 @@ POKER_CHANNEL = "dm-planning-poker"
 DUTY_CHANNELS = ("data-mining-alerts", "dm-sources-alerts", "pts-alerts", "sd-bots-alerts")
 KRUS_CHANNEL = "krusenstern-prod-alerts"
 # Keys measured only while the sprint runs: kept when the sprint closes.
-SNAPSHOT_KEYS = ("backlog", "krus_open")
+SNAPSHOT_KEYS = ("backlog", "krus_open", "stale")  # known only while running: kept at the close
 
 
 class _AbsenceSource(Protocol):
@@ -241,7 +243,12 @@ class SprintMetricsCollector:
             if state != "closed":
                 return False
             prev = stored.get(int(s["id"]))
-            return prev is None or prev[0] != "closed" or (prev[1] or 0) < METRICS_VERSION
+            if prev is None or prev[0] != "closed" or (prev[1] or 0) < METRICS_VERSION:
+                return True
+            # Hours of the last days are logged on the next daily: keep counting a closed
+            # sprint for a day after its close, then freeze it.
+            done = _parse_jira_datetime(s.get("completeDate"))
+            return done is not None and datetime.now(UTC) - done < FINAL_AFTER
 
         todo = [s for s in team_raw if needs(s)]
         self._future = [s for s in team_raw if str(s.get("state")).lower() == "future"]
@@ -317,6 +324,7 @@ class SprintMetricsCollector:
                 try:
                     mrs = await asyncio.to_thread(
                         self._gitlab.merge_requests, self._team, start.isoformat(), end.isoformat(),
+                        sprint.state == "active",
                     )
                 except Exception:
                     logger.exception("sprint metrics: gitlab failed for {}", sprint.name)

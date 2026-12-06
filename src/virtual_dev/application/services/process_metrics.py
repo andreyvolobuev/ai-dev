@@ -43,6 +43,9 @@ SCOPE_EXEMPT_LABELS = ("dm-qa", "analytics")
 # A mid-sprint addition is legal only if urgent AND approved on the daily by the
 # team lead or the tech lead with this label (rule since Dec 2026).
 APPROVED_LABEL = "dm-tl-approved"
+# The label rule was published in «Правила работы с бэклогом» on 05.12.2026 21:37 MSK:
+# additions before that are judged by priority only.
+APPROVED_SINCE = datetime(2026, 12, 5, 18, 37, tzinfo=UTC)
 ACTIVE_STATUSES = ("In Progress", "In Review", "Testing")
 
 REVIEW_FIRST_RESPONSE_WD = 1.0
@@ -161,7 +164,10 @@ def scope_changes(
         exempt = any(lb in d.labels for lb in SCOPE_EXEMPT_LABELS)
         if d.priority not in URGENT_PRIORITIES:
             reasons.append(f"приоритет {d.priority or 'не указан'}")
-        if APPROVED_LABEL not in d.labels:
+        label_rule = (_parse(when) or APPROVED_SINCE) >= APPROVED_SINCE
+        if not label_rule:
+            pass
+        elif APPROVED_LABEL not in d.labels:
             reasons.append(f"нет метки {APPROVED_LABEL}")
         elif leads and d.approved_by and d.approved_by not in leads:
             reasons.append(f"метку поставил @{d.approved_by}, а не тимлид/техлид")
@@ -342,6 +348,7 @@ def review_stats(
     over4: list[dict[str, Any]] = []
     no_review: list[dict[str, Any]] = []
     waiting: list[dict[str, Any]] = []
+    open_mrs: list[dict[str, Any]] = []
     blocking_viol: list[dict[str, Any]] = []
     reviewer_count: Counter[str] = Counter()
     comments = conv = 0
@@ -399,6 +406,9 @@ def review_stats(
                 blocking_viol.append({**row, "problem": f"смержен с открытыми blocking: {r.blocking_open}"})
         elif r.state == "opened" and not draft:
             age = working_days_between(since, now)
+            open_mrs.append({**row, "age_wd": round(age, 1),
+                             "wait_wd": None if resp is not None else round(age, 1),
+                             "first_response": "есть" if resp is not None else "нет"})
             if age > REVIEW_MERGE_WD:
                 over4.append({**row, "merge_wd": round(age, 1), "open": True})
         if r.blocking_resolved_by_other:
@@ -440,6 +450,7 @@ def review_stats(
             "waiting": sorted(waiting, key=lambda x: -x["wait_wd"]),
             "blocking": blocking_viol,
             "empty_approvals": empty,
+            "open": sorted(open_mrs, key=lambda x: -x["age_wd"]),
             "by_reviewer": sorted(
                 ({"reviewer": who, "comments": n, "judged": judged_by.get(who, 0),
                   "blocking": blocking_by.get(who, 0),
