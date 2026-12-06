@@ -623,6 +623,139 @@ TREND_SERIES: list[tuple[str, str, str, str, str]] = [
 ]
 
 
+# Norms for the median tiles next to the trend charts: (norm text, rule).
+# A rule gets the series median ``m``, all medians ``M`` (by field) and the
+# trend ``(recent, before)`` = medians of the last 3 and the 3 before them.
+Medians = dict[str, float | None]
+Trend = tuple[float | None, float | None]
+Rule = Callable[[float, Medians, Trend], int | None]
+
+
+def _ratio(a: str, b: str, ok: float, watch: float, upper: bool = False) -> Rule:
+    """Volume against another volume: a / b at least ``ok`` (or at most, if ``upper``)."""
+    def rule(m: float, med: Medians, _t: Trend) -> int | None:
+        x = _num(med.get(a))
+        y = _num(med.get(b))
+        if x is None or not y:
+            return None
+        r = x / y
+        if upper:
+            return _status(r, lambda v: v <= ok, lambda v: v <= watch)
+        return _status(r, lambda v: v >= ok, lambda v: v >= watch)
+    return rule
+
+
+def _share(key: str, total: list[str], ok: float, watch: float) -> Rule:
+    """Share of the series in a sum of other medians, in %: at most ``ok``."""
+    def rule(m: float, med: Medians, _t: Trend) -> int | None:
+        tot = sum(_num(med.get(k)) or 0 for k in total)
+        if not tot:
+            return None
+        return _status(100 * m / tot, lambda v: v <= ok, lambda v: v <= watch)
+    return rule
+
+
+def _range(ok: Callable[[float], bool], watch: Callable[[float], bool]) -> Rule:
+    return lambda m, _med, _t: _status(m, ok, watch)
+
+
+def _not_growing(m: float, _med: Medians, t: Trend) -> int | None:
+    recent, before = t
+    if recent is None or before is None:
+        return None
+    return _status(recent, lambda v: v <= before, lambda v: v <= before * 1.1)
+
+
+MEDIAN_RULES: dict[str, tuple[str, Rule]] = {
+    "planned_sp": ("≈ закрыто", _ratio("planned_sp", "done_sp", 1.1, 1.3, upper=True)),
+    "done_sp": ("≈ план", _ratio("done_sp", "planned_sp", 0.9, 0.75)),
+    "done_planned_sp": ("≈ закрыто всего", _ratio("done_planned_sp", "done_sp", 0.9, 0.75)),
+    "commitment_pct": ("80-100%", _range(lambda x: 80 <= x <= 105, lambda x: x >= 65)),
+    "added_count": ("не растёт", _not_growing),
+    "scope_violations": ("0", _range(lambda x: x == 0, lambda x: x <= 2)),
+    "removed_count": ("0", _range(lambda x: x == 0, lambda x: x <= 2)),
+    "logged_hours": ("от 80% доступного", lambda _m, med, _t: _status(
+        med.get("visible_pct"), lambda x: x >= 80, lambda x: x >= 60)),
+    "invisible_hours": ("до 20% времени",
+                        _share("invisible_hours", ["logged_hours", "invisible_hours"], 20, 40)),
+    "visible_pct": ("от 80%", _range(lambda x: x >= 80, lambda x: x >= 60)),
+    "first_response_p75": ("до 1", _range(lambda x: x <= 1, lambda x: x <= 2)),
+    "merge_p75": ("до 4", _range(lambda x: x <= 4, lambda x: x <= 6)),
+    "no_review_pct": ("0%", _range(lambda x: x == 0, lambda x: x <= 10)),
+    "top_reviewer_pct": ("до 25%", _range(lambda x: x <= 25, lambda x: x <= 35)),
+    "over4_pct": ("0%", _range(lambda x: x == 0, lambda x: x <= 10)),
+    "nonconv_pct": ("до 20%", _range(lambda x: x <= 20, lambda x: x <= 50)),
+    "retro_new": ("от 1", _range(lambda x: x >= 1, lambda x: x >= 0.5)),
+    "retro_carried": ("0", _range(lambda x: x == 0, lambda x: x <= 2)),
+    "retro_closed": ("≈ новым", _ratio("retro_closed", "retro_new", 0.9, 0.6)),
+    "bus_pct": ("50% ±10", _range(lambda x: 40 <= x <= 60, lambda x: 30 <= x <= 70)),
+    "tech_pct": ("30% ±10", _range(lambda x: 20 <= x <= 40, lambda x: 10 <= x <= 50)),
+    "sup_pct": ("20% ±10", _range(lambda x: 10 <= x <= 30, lambda x: x <= 40)),
+    "goal_pct": ("100%", _range(lambda x: x >= 100, lambda x: x >= 50)),
+    "punted_todo_sp": ("до 5% плана", _share("punted_todo_sp", ["planned_sp"], 5, 10)),
+    "punted_progress_sp": ("до 5% плана", _share("punted_progress_sp", ["planned_sp"], 5, 10)),
+    "punted_review_sp": ("до 5% плана", _share("punted_review_sp", ["planned_sp"], 5, 10)),
+    "punted_test_sp": ("до 5% плана", _share("punted_test_sp", ["planned_sp"], 5, 10)),
+    "evenness_pct": ("до 10%", _range(lambda x: x <= 10, lambda x: x <= 20)),
+    "bugs_prod": ("не растёт", _not_growing),
+    "bugs_prod_urgent": ("0", _range(lambda x: x == 0, lambda x: x <= 1)),
+    "bugs_fix_wd": ("до 5 дн.", _range(lambda x: x <= 5, lambda x: x <= 10)),
+    "backlog_depth": ("от 1", _range(lambda x: x >= 1, lambda x: x >= 0.5)),
+    "tech_open": ("не растёт", _not_growing),
+    "sup_open": ("не растёт", _not_growing),
+    "requests_in_time_pct": ("от 95%", _range(lambda x: x >= 95, lambda x: x >= 80)),
+    "requests_wh": ("до 4 ч", _range(lambda x: x <= 4, lambda x: x <= 8)),
+    "estimate_accurate_pct": ("от 70%", _range(lambda x: x >= 70, lambda x: x >= 50)),
+    "poker_big_spread": ("0", _range(lambda x: x == 0, lambda x: x <= 1)),
+    "alerts_per_week": ("снижается", _not_growing),
+    "alerts_no_status": ("0", _range(lambda x: x == 0, lambda x: x <= 2)),
+    "alerts_in_time_pct": ("от 95%", _range(lambda x: x >= 95, lambda x: x >= 80)),
+}
+DUTY_KEYS = {"alerts_per_week", "alerts_no_status", "alerts_in_time_pct"}
+GREY = 3  # no verdict: no data, no norm or duty not started
+
+
+def median_tiles(pipe: list[dict[str, Any]], proc: list[dict[str, Any]], chart: str = "",
+                 duty_on: bool = True) -> list[dict[str, Any]]:
+    """Median of each trend series over the given closed sprints, with a verdict.
+
+    ``status`` 0/1/2/3 (3 = grey), ``norm`` = «норма: ...», ``label`` = value with
+    a small arrow: the median of the last 3 sprints against the 3 before them.
+    """
+    def series(src: str, key: str) -> list[float]:
+        data = pipe if src == "p" else proc
+        return [v for v in (_num(d.get(key)) for d in data) if v is not None]
+
+    med = {key: _median(series(src, key)) for _g, _l, src, key, _u in TREND_SERIES}
+    out = []
+    for group, label, src, key, unit in TREND_SERIES:
+        if chart and group != chart:
+            continue
+        data = pipe if src == "p" else proc
+        vals = series(src, key)
+        m = _median(vals)
+        last = _num(data[-1].get(key)) if data else None
+        tail = [_num(d.get(key)) for d in data]
+        recent = _median([v for v in tail[-3:] if v is not None]) if len(tail) >= 6 else None
+        before = _median([v for v in tail[-6:-3] if v is not None]) if len(tail) >= 6 else None
+        same = recent is None or before is None or recent == before
+        arrow = "" if same else ("ꜛ" if recent > before else "ꜜ")  # type: ignore[operator]
+        norm, rule = MEDIAN_RULES.get(key, ("", None))
+        status = rule(m, med, (recent, before)) if rule is not None and m is not None else None
+        if key in DUTY_KEYS and not duty_on:
+            status = None
+        text = _fmt(m, unit) if vals else "-"
+        out.append({
+            "chart": group, "metric": label, "name": f"{label}, {unit}", "value": m,
+            "median": text, "last": _fmt(last, unit) if last is not None else "-",
+            "last_sprint": data[-1]["sprint"] if data else "",
+            "label": f"{text}\u2009{arrow}" if arrow else text,
+            "norm": ("норма: " + norm) if norm else "\u00a0",
+            "status": GREY if status is None else status,
+        })
+    return out
+
+
 # ------------------------------------------------------------------ router
 def build_router(factory: async_sessionmaker[AsyncSession]) -> APIRouter:
     router = APIRouter()
@@ -690,20 +823,8 @@ def build_router(factory: async_sessionmaker[AsyncSession]) -> APIRouter:
         idx = [i for i, r in enumerate(rows) if r.state == "closed"][-n:]
         pipe = [pipeline_row(rows[i], _typical_sp(rows, i)) for i in idx]
         proc = [process_row(rows[i]) for i in idx]
-        out = []
-        for group, label, src, key, unit in TREND_SERIES:
-            if chart and group != chart:
-                continue
-            data = pipe if src == "p" else proc
-            vals = [v for v in (_num(d.get(key)) for d in data) if v is not None]
-            last = _num(data[-1].get(key)) if data else None
-            out.append({
-                "chart": group, "metric": label, "name": f"{label}, {unit}", "value": _median(vals),
-                "median": _fmt(_median(vals), unit) if vals else "-",
-                "last": _fmt(last, unit) if last is not None else "-",
-                "last_sprint": data[-1]["sprint"] if data else "",
-            })
-        return out
+        latest = (rows[-1].process_json or {}).get("alerts") or {} if rows else {}
+        return median_tiles(pipe, proc, chart, bool(latest.get("duty_started")))
 
     @router.get("/api/flow/list")
     async def lists(kind: str, sprint: str = "current") -> list[dict[str, Any]]:

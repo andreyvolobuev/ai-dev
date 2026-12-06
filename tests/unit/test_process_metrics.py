@@ -270,6 +270,7 @@ async def test_flow_api(session_factory) -> None:
     groups = http.get("/api/flow/medians", params={"chart": "Обещание"}).json()
     assert {g["chart"] for g in groups} == {"Обещание"} and groups[2]["value"] == 6.0
     assert groups[2]["name"] == "Закрыто всего, SP"
+    assert {g["status"] for g in groups} <= {0, 1, 2, 3} and groups[1]["norm"] == "норма: ≈ закрыто"
     assert kpi["Открытый техдолг (dmp-tech)"]["value"] == "1 шт"
 
     norm = http.get("/api/flow/people/norm").json()
@@ -317,3 +318,20 @@ def test_over_estimate_marker() -> None:
     assert _over_estimate_text(2.0, 4.0) == "2 ▼ x0.5"
     assert _over_estimate_text(6.5, 0.0) == "6.5"  # no estimates closed: no verdict
     assert _over_estimate_text(0.0, 0.6) == "0"  # no hours logged: no verdict
+
+
+def test_median_tiles_colour_volumes_by_ratio_and_show_trend() -> None:
+    from virtual_dev.presentation.web.flow_metrics import median_tiles
+
+    pipe = [{"sprint": f"S{i}", "planned_sp": 90.0, "done_sp": 43.0, "done_planned_sp": 40.0,
+             "commitment_pct": 44.0} for i in range(6)]
+    proc = [{"sprint": f"S{i}", "tech_open": v, "alerts_no_status": 5.0}
+            for i, v in enumerate([10, 10, 10, 12, 13, 14])]
+    t = {x["metric"]: x for x in median_tiles(pipe, proc, duty_on=False)}
+    assert t["План на старте"]["status"] == 2 and t["План на старте"]["norm"] == "норма: ≈ закрыто"
+    assert t["Закрыто всего"]["status"] == 2
+    assert t["Закрыто из плана"]["status"] == 0  # 40 of 43 closed came from the plan
+    assert t["Выполнение плана"]["status"] == 2 and t["Выполнение плана"]["label"] == "44%"
+    assert t["Техдолг"]["status"] == 2 and t["Техдолг"]["label"].endswith("ꜛ")  # 13 against 10
+    assert t["Без статуса"]["status"] == 3  # duty not started: no verdict
+    assert t["Обычно закрываем"]["status"] == 3 and t["Обычно закрываем"]["norm"] == "\u00a0"
