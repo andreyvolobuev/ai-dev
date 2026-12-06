@@ -483,9 +483,13 @@ class Baseline:
         closed = [r for r in rows if r.state == "closed" and r is not cur]
         if cur is not None and cur in rows:
             closed = [r for r in closed if rows.index(r) < rows.index(cur)]
-        self.quarter = [process_row(r) for r in closed if prev is not None and _quarter(r.name) == prev]
+        # Both the pipeline (added_count) and the process (bugs, debt, alerts) fields.
+        def both(r: SprintMetricsRow) -> dict[str, Any]:
+            return {**pipeline_row(r), **process_row(r)}
+
+        self.quarter = [both(r) for r in closed if prev is not None and _quarter(r.name) == prev]
         self.label = f"медиана Q{prev[1]}" if prev else ""
-        self.recent = [process_row(r) for r in closed[-HISTORY:]]
+        self.recent = [both(r) for r in closed[-HISTORY:]]
 
     def _pick(self, key: str) -> tuple[float | None, str]:
         for data, label in ((self.quarter, self.label), (self.recent, "медиана 6 спр.")):

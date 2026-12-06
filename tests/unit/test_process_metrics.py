@@ -395,11 +395,12 @@ def test_baseline_is_previous_quarter_median() -> None:
 
     rows = [row("26 Q3 S1", 1), row("26 Q3 S2", 2), row("26 Q3 S3", 3),
             row("26 Q4 S1", 9), row("26 Q4 S2", 11), row("26 Q4 S3", 7, "active")]
-    orig = fm.process_row
+    orig, orig_p = fm.process_row, fm.pipeline_row
     fm.process_row = lambda r: {"bugs_prod": r.process_json["bugs"]["prod"]}
+    fm.pipeline_row = lambda r, *_: {}
     try:
         b = fm.Baseline(rows, rows[-1])
         assert b.value("bugs_prod") == 2 and b.norm("bugs_prod") == "до 2"
         assert b.status(7, "bugs_prod") == 2 and b.status(2, "bugs_prod") == 0
     finally:
-        fm.process_row = orig
+        fm.process_row, fm.pipeline_row = orig, orig_p
