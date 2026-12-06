@@ -306,23 +306,42 @@ def _accounted_days(start: date, today: date) -> list[date]:
     return out
 
 
+def expected_by_queue(issues: list[dict[str, Any]], days: float) -> float:
+    """SP of planned tasks that would be closed after ``days`` working days if each person
+    did their own tasks one by one, smallest first, 1 SP ≈ 1 working day (6 hours).
+
+    A sprint without small tasks expects nothing in its first days; a person with more
+    work than days expects only what fits."""
+    queues: dict[str, list[float]] = {}
+    for it in issues:
+        sp = _num(it.get("sp_initial"))
+        if not it.get("planned") or not sp or sp <= 0:
+            continue
+        queues.setdefault(str(it.get("assignee") or "-"), []).append(sp)
+    total = 0.0
+    for sizes in queues.values():
+        spent = 0.0
+        for sp in sorted(sizes):
+            spent += sp
+            if spent > days + 1e-9:
+                break
+            total += sp
+    return total
+
+
 def pace_pct(row: SprintMetricsRow, t: dict[str, Any]) -> float | None:
-    """Running sprint: SP closed from the plan / SP an even pace would have closed by now
-    (working days already accounted for, see _accounted_days). None for a closed sprint
-    or on its first day."""
-    if row.state != "active" or row.start_at is None or row.end_at is None:
+    """Running sprint: SP closed from the plan / SP expected closed by now (expected_by_queue
+    over the working days already accounted for, see _accounted_days). None for a closed
+    sprint or while nothing is expected yet."""
+    if row.state != "active" or row.start_at is None:
         return None
     msk = timezone(timedelta(hours=3))
     start = row.start_at.astimezone(msk).date()
-    end = row.end_at.astimezone(msk).date()
     today = datetime.now(msk).date()
-    total = len(work_days(start, end))
-    done_days = len(_accounted_days(start, today))
-    planned = _num(t.get("planned_sp"))
-    if not total or not done_days or not planned:
+    expected = expected_by_queue(row.issues_json or [], len(_accounted_days(start, today)))
+    if not expected:
         return None
-    ideal = planned * min(done_days, total) / total
-    return round(100.0 * (_num(t.get("done_planned_sp")) or 0) / ideal, 1)
+    return round(100.0 * (_num(t.get("done_planned_sp")) or 0) / expected, 1)
 
 
 def depth_status(v: Any) -> int | None:
@@ -760,8 +779,8 @@ def sprint_kpi(rows: list[SprintMetricsRow], cur: SprintMetricsRow) -> list[dict
     # -- pace of the running sprint and open prod bugs -----------------------
     out.append(_row("Ведение спринта", "Темп спринта", pace_pct(cur, t), "%", "от 90%",
                     _status(pace_pct(cur, t), lambda x: x >= 90, lambda x: x >= 70),
-                    "Закрыто SP из плана к сегодня / сколько было бы при равномерном темпе. "
-                    "Только у идущего спринта"))
+                    "Закрыто SP из плана / сколько ожидалось к сегодня: каждый делает свои задачи "
+                    "по одной, от мелких к крупным, 1 SP = 1 рабочий день. Только у идущего спринта"))
     if bg:
         opened = bg.get("open_list") or []
         urgent = sum(1 for b in opened if b.get("priority") in ("Blocker", "Critical"))

@@ -415,3 +415,17 @@ def test_pace_counts_a_day_once_the_next_working_day_has_come() -> None:
     assert len(_accounted_days(start, date(2026, 12, 6))) == 4  # Sunday: Friday not yet
     assert len(_accounted_days(start, date(2026, 12, 7))) == 5  # Monday: Friday counted
     assert _accounted_days(start, date(2026, 11, 30)) == []
+
+
+def test_expected_by_queue() -> None:
+    from virtual_dev.presentation.web.flow_metrics import expected_by_queue
+
+    issues = [{"assignee": "a", "sp_initial": 3, "planned": True},
+              {"assignee": "a", "sp_initial": 5, "planned": True},
+              {"assignee": "b", "sp_initial": 1, "planned": True},
+              {"assignee": "b", "sp_initial": 2, "planned": True},
+              {"assignee": "b", "sp_initial": 8, "planned": False}]  # came mid-sprint
+    assert expected_by_queue(issues, 0) == 0
+    assert expected_by_queue(issues, 2) == 1  # a's 3 SP not yet, b's 1 SP done
+    assert expected_by_queue(issues, 4) == 6  # a: 3, b: 1 + 2
+    assert expected_by_queue(issues, 10) == 11
