@@ -160,8 +160,11 @@ def kpi_canvas(rows: list[dict[str, Any]], prev: list[dict[str, Any]] | None = N
             out.update({f"{k}_value": "-", f"{k}_arrow": NBSP, f"{k}_norm": NBSP, f"{k}_status": 3})
             continue
         old, new = before.get(short), r["num"]
-        out[f"{k}_value"] = r["value"]
-        out[f"{k}_arrow"] = NBSP if old is None or new is None or old == new else ("↑" if new > old else "↓")
+        # Small raised arrows (U+A71B / U+A71C) right after the number, in the same text:
+        # a separate element drifts over the number on narrow screens.
+        arrow = "" if old is None or new is None or old == new else ("ꜛ" if new > old else "ꜜ")
+        out[f"{k}_value"] = f"{r['value']}\u2009{arrow}" if arrow else r["value"]
+        out[f"{k}_arrow"] = NBSP
         out[f"{k}_norm"] = "норма: " + str(r["norm"]).replace("–", "-")
         out[f"{k}_status"] = r["status"] if r["status"] is not None else 3
     return out
