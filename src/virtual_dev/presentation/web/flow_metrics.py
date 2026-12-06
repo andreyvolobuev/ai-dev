@@ -283,16 +283,20 @@ def sprint_kpi(rows: list[SprintMetricsRow], cur: SprintMetricsRow) -> list[dict
                     _status(p["load_pct"], lambda x: x <= 110, lambda x: x <= 130),
                     f"В плане {p['planned_sp']} SP, обычно закрываем {p['typical_sp']} SP (медиана 6 спринтов). "
                     "Больше 100% = взяли больше, чем успеваем"))
-    goal_src = cur if cur.state == "closed" or last is None else last
-    gt = _team(goal_src)
+    gt = t
+    running = cur.state == "active"
     if gt.get("goal_count"):
         v = _goal_pct(gt)
-        out.append(_row("Планирование", f"Цели спринта {_short(goal_src.name)} закрыты", v, "%", "100%",
-                        _status(v, lambda x: x >= 100, lambda x: x >= 50),
-                        f"Задачи с sprint-goal: закрыто {gt.get('goal_done_count')} из {gt.get('goal_count')}"))
+        row = _row("Планирование", f"Цели спринта {_short(cur.name)} закрыты", v, "%", "100%",
+                   None if running else _status(v, lambda x: x >= 100, lambda x: x >= 50),
+                   (f"Спринт идёт: {left}" if running else "")
+                   + f"задачи с sprint-goal: закрыто {gt.get('goal_done_count')} из {gt.get('goal_count')}")
     else:
-        out.append(_row("Планирование", f"Цели спринта {_short(goal_src.name)} закрыты", None, "%", "100%", None,
-                        "В спринте нет задач с меткой sprint-goal"))
+        row = _row("Планирование", f"Цели спринта {_short(cur.name)} закрыты", None, "%", "100%", None,
+                   "В спринте нет задач с меткой sprint-goal")
+    if running:
+        row["status_text"] = "идёт"
+    out.append(row)
     bl = proc.get("backlog") or {}
     if bl:
         out.append(_row("Планирование", "Глубина бэклога", bl.get("depth"), "спр.", "от 1",
@@ -319,16 +323,17 @@ def sprint_kpi(rows: list[SprintMetricsRow], cur: SprintMetricsRow) -> list[dict
                         f"От SP плана на старте. Пик {day[8:10]}.{day[5:7]}; дней выше 10%: "
                         f"{ev.get('over_norm_days')}. Высокий пик = закрываем пачкой в конце" if day else
                         "Пока ничего не закрыто"))
-    punt_src = cur if cur.state == "closed" else last
-    if punt_src is not None and (punt_src.process_json or {}).get("punted") is not None:
-        pp = (punt_src.process_json or {})["punted"]
-        planned_sp = _num(_team(punt_src).get("planned_sp"))
-        v = _pct(pp.get("sp"), planned_sp)
+    pp = proc.get("punted")
+    if pp is not None:
+        v = _pct(pp.get("sp"), t.get("planned_sp"))
         parts = ", ".join(f"{x['status']} {x['sp']:g} SP" for x in pp.get("by_status") or []) or "нет"
-        out.append(_row("Ведение спринта", f"Вылеты из спринта {_short(punt_src.name)}", v, "%", "до 20%",
-                        _status(v, lambda x: x <= 20, lambda x: x <= 35),
-                        f"Были в плане, не закрылись: {pp.get('count')} задач, {pp.get('sp')} SP. "
-                        f"Статус на конец спринта: {parts}"))
+        row = _row("Ведение спринта", f"Вылеты из спринта {_short(cur.name)}", v, "%", "до 20%",
+                   None if running else _status(v, lambda x: x <= 20, lambda x: x <= 35),
+                   (f"Спринт идёт: {left}сейчас не закрыто из плана " if running else "Были в плане, не закрылись: ")
+                   + f"{pp.get('count')} задач, {pp.get('sp')} SP. Статус: {parts}")
+        if running:
+            row["status_text"] = "идёт"
+        out.append(row)
     # -- daily ------------------------------------------------------------
     out.append(_row("Дейли", "Время, списанное в Jira, от доступного", p["visible_pct"], "%", "от 80%",
                     visibility_status(p["visible_pct"], p["covered_days"]),
@@ -431,7 +436,7 @@ def sprint_kpi(rows: list[SprintMetricsRow], cur: SprintMetricsRow) -> list[dict
     # -- retro --------------------------------------------------------------
     if retro:
         med = retro.get("closed_sprints_median")
-        out.append(_row("Ретро", "Договорённости ретро, переехавшие из прошлых спринтов", retro.get("carried"),
+        out.append(_row("Ретро", "Договорённости ретро переехали", retro.get("carried"),
                         "шт", "0", _zero(retro.get("carried")),
                         "retro-action-item, не закрытые к концу спринта"
                         + (f". Обычно закрываем за {med:g} спр." if med else "")))

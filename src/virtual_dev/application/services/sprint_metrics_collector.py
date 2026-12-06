@@ -399,9 +399,9 @@ class SprintMetricsCollector:
             at_debt = now if active else end_dt
             if self._debt_raw:
                 out["debt"] = debt_backlog(self._debt_raw, at_debt)
-            if not active:
-                complete = _parse_jira_datetime(sprint_raw.get("completeDate")) or end_dt
-                out["punted"] = punted_by_status(metrics.issues, details, at=complete, jira_url=self._jira_url)
+            # Closed: status at the close. Running: what would fly out if it closed now.
+            at_punt = now if active else (_parse_jira_datetime(sprint_raw.get("completeDate")) or end_dt)
+            out["punted"] = punted_by_status(metrics.issues, details, at=at_punt, jira_url=self._jira_url)
             out.update(self._chat_metrics(start_dt, end_dt, now))
         if not active:
             prev = self._prev_process.get(sprint.id) or {}
