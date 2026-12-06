@@ -498,7 +498,8 @@ class Baseline:
 
     def norm(self, key: str) -> str:
         u, label = self._pick(key)
-        return "не выше обычного" if u is None else f"до {u:g} ({label})"
+        # The base (previous quarter's median) is in the tooltip: on the tile it wraps the line.
+        return "не выше обычного" if u is None else f"до {u:g}"
 
     def status(self, v: Any, key: str) -> int | None:
         u = self.value(key)

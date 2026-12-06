@@ -399,7 +399,7 @@ def test_baseline_is_previous_quarter_median() -> None:
     fm.process_row = lambda r: {"bugs_prod": r.process_json["bugs"]["prod"]}
     try:
         b = fm.Baseline(rows, rows[-1])
-        assert b.value("bugs_prod") == 2 and b.norm("bugs_prod") == "до 2 (медиана Q3)"
+        assert b.value("bugs_prod") == 2 and b.norm("bugs_prod") == "до 2"
         assert b.status(7, "bugs_prod") == 2 and b.status(2, "bugs_prod") == 0
     finally:
         fm.process_row = orig
