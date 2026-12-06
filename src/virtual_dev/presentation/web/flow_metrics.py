@@ -421,6 +421,7 @@ def process_row(row: SprintMetricsRow) -> dict[str, Any]:
         "punted_review_sp": _punted_sp(proc, "Review"),
         "punted_test_sp": _punted_sp(proc, "Test"),
         "punted_waiting_sp": _punted_sp(proc, "Ожидание"),
+        "active": row.state == "active",  # the running sprint is drawn grey on the trends
         "status_ip_p85": ((proc.get("flow") or {}).get("status_p85") or {}).get("In Progress"),
         "status_review_p85": ((proc.get("flow") or {}).get("status_p85") or {}).get("Review"),
         "status_test_p85": ((proc.get("flow") or {}).get("status_p85") or {}).get("Test"),
