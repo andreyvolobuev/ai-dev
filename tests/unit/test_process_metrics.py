@@ -255,6 +255,9 @@ async def test_flow_api(session_factory) -> None:
     assert t["name"].endswith("(норма 0)")
     assert t["value"] == 1 and t["unit"] == "suffix: шт" and t["color"] == "#FF9830"
     assert all(x["name"] != x.get("metric") for x in tiles)
+    canvas = http.get("/api/flow/kpi/canvas").json()[0]
+    i = next(k for k, v in canvas.items() if v == "Влёты не по правилу").split("_")[0]
+    assert canvas[f"{i}_value"] == "1 шт" and canvas[f"{i}_norm"] == "норма: 0" and canvas[f"{i}_status"] == 1
 
     scope = http.get("/api/flow/list", params={"kind": "scope"}).json()
     assert [s["key"] for s in scope] == ["DM-699"]

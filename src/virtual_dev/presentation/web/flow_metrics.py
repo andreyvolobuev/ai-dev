@@ -141,6 +141,28 @@ def tile_name(metric: str) -> str:
     return next((short for prefix, short in TILE_NAMES if metric.startswith(prefix)), metric)
 
 
+def kpi_canvas(rows: list[dict[str, Any]], prev: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+    """Traffic light for Grafana canvas tiles: one flat row, fields ``t<N>_name / _value /
+    _arrow / _norm / _status`` per tile N (index in TILE_NAMES). A metric missing this
+    sprint gets "-" and status 3 (grey)."""
+    before = {tile_name(r["metric"]): r["num"] for r in prev or []}
+    by_name = {tile_name(r["metric"]): r for r in rows}
+    out: dict[str, Any] = {}
+    for idx, (_prefix, short) in enumerate(TILE_NAMES):
+        k = f"t{idx}"
+        r = by_name.get(short)
+        out[f"{k}_name"] = short
+        if r is None:
+            out.update({f"{k}_value": "-", f"{k}_arrow": "", f"{k}_norm": "", f"{k}_status": 3})
+            continue
+        old, new = before.get(short), r["num"]
+        out[f"{k}_value"] = r["value"]
+        out[f"{k}_arrow"] = "" if old is None or new is None or old == new else ("↑" if new > old else "↓")
+        out[f"{k}_norm"] = "норма: " + str(r["norm"]).replace("–", "-")
+        out[f"{k}_status"] = r["status"] if r["status"] is not None else 3
+    return out
+
+
 def kpi_tiles(rows: list[dict[str, Any]], process: str = "",
               prev: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
     """Traffic light rows as tiles: short name with a small trend arrow and the norm,
@@ -628,6 +650,16 @@ def build_router(factory: async_sessionmaker[AsyncSession]) -> APIRouter:
         idx = rows.index(cur)
         prev = next((r for r in reversed(rows[:idx]) if r.state == "closed"), None)
         return kpi_tiles(sprint_kpi(rows, cur), process, sprint_kpi(rows, prev) if prev is not None else None)
+
+    @router.get("/api/flow/kpi/canvas")
+    async def kpi_canvas_api(sprint: str = "current") -> list[dict[str, Any]]:
+        rows = await rows_sorted()
+        cur = pick(rows, sprint)
+        if cur is None:
+            return []
+        idx = rows.index(cur)
+        prev = next((r for r in reversed(rows[:idx]) if r.state == "closed"), None)
+        return [kpi_canvas(sprint_kpi(rows, cur), sprint_kpi(rows, prev) if prev is not None else None)]
 
     @router.get("/api/flow/pipeline")
     async def pipeline(n: int = 12) -> list[dict[str, Any]]:
