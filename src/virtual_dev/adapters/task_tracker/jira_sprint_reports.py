@@ -196,10 +196,9 @@ class JiraSprintReportClient:
         approved_by = approved_at = ""
         status_changes: list[tuple[str, str, str]] = []
         histories = ((issue.get("changelog") or {}).get("histories")) or []
+        sp_set_at: datetime | None = None
         for h in sorted(histories, key=lambda x: x.get("created") or ""):
             at = _parse_jira_datetime(h.get("created"))
-            if at is not None:
-                last_activity = at
             who = str((h.get("author") or {}).get("name") or "")
             for item in h.get("items") or []:
                 if item.get("field") == "labels":
@@ -214,8 +213,15 @@ class JiraSprintReportClient:
                         if sid not in before:
                             sprint_added.append((sid, who, str(h.get("created") or "")))
                     continue
+                if item.get("field") == "Story Points":
+                    sp_set_at = at
+                    continue
                 if item.get("field") != "status":
                     continue
+                # Only a status change (or a worklog below) is movement: moving the issue
+                # into the next sprint or editing labels is not work on it.
+                if at is not None:
+                    last_activity = at
                 status_changes.append((
                     str(h.get("created") or ""), str(item.get("fromString") or ""),
                     str(item.get("toString") or ""),
@@ -260,6 +266,7 @@ class JiraSprintReportClient:
             last_activity=last_activity,
             has_thread_link=bool(_THREAD_RE.search(str(f.get("description") or ""))),
             status_changes=tuple(status_changes),
+            sp_set_at=sp_set_at or _parse_jira_datetime(f.get("created")),
         )
 
 

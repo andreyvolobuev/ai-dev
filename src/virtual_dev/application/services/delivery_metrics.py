@@ -267,8 +267,24 @@ def burndown_evenness(
 
 
 # ------------------------------------------------------------ backlog depth
-def backlog_depth(ready: dict[str, IssueDetail], velocities: list[float]) -> dict[str, Any]:
-    """SP of estimated issues outside the running sprint / mean velocity of 3 sprints."""
+ESTIMATE_MAX_AGE_DAYS = 90  # an estimate older than ~3 months is not "ready" work any more
+
+
+def backlog_depth(ready: dict[str, IssueDetail], velocities: list[float],
+                  now: datetime | None = None) -> dict[str, Any]:
+    """SP of estimated issues outside the running sprint / mean velocity of 3 sprints.
+
+    Issues whose estimate was set more than ``ESTIMATE_MAX_AGE_DAYS`` ago are left out.
+    """
+    stale = 0
+    if now is not None:
+        fresh = {}
+        for k, d in ready.items():
+            if d.sp_set_at is not None and (now - d.sp_set_at).days > ESTIMATE_MAX_AGE_DAYS:
+                stale += 1
+            else:
+                fresh[k] = d
+        ready = fresh
     sp = round(sum(d.story_points or 0.0 for d in ready.values() if DUTY_LABEL not in d.labels), 1)
     vel = [v for v in velocities[-3:] if v is not None]
     avg = round(sum(vel) / len(vel), 1) if vel else None
@@ -279,6 +295,7 @@ def backlog_depth(ready: dict[str, IssueDetail], velocities: list[float]) -> dic
     return {
         "ready_sp": sp,
         "ready_count": len(ready),
+        "stale_estimates": stale,
         "velocity_avg3": avg,
         "depth": round(sp / avg, 2) if avg else None,
         "by_tool": {k: round(v, 1) for k, v in sorted(by_tool.items(), key=lambda kv: -kv[1])},
@@ -307,6 +324,8 @@ def debt_backlog(raw: list[dict[str, Any]], at: datetime) -> dict[str, Any]:
 
 # ------------------------------------------------------------ estimate accuracy
 ESTIMATE_TOLERANCE = 1.5  # fact within x1.5 of the estimate either way is "accurate"
+SMALL_SP = 1.0  # up to 1 SP a ratio is too harsh: a miss under SMALL_GAP_H hours is accurate
+SMALL_GAP_H = 3.0
 
 
 def estimate_accuracy(
@@ -333,7 +352,8 @@ def estimate_accuracy(
         fact = hours / hours_per_sp
         ratio = fact / sp
         ratios.append(ratio)
-        if ratio > ESTIMATE_TOLERANCE or ratio < 1 / ESTIMATE_TOLERANCE:
+        small_ok = sp <= SMALL_SP and abs(hours - sp * hours_per_sp) < SMALL_GAP_H
+        if not small_ok and (ratio > ESTIMATE_TOLERANCE or ratio < 1 / ESTIMATE_TOLERANCE):
             off.append({"key": o.key, "title": o.summary, "url": f"{jira_url}/browse/{o.key}",
                         "assignee": o.assignee, "sp": sp, "fact_sp": round(fact, 1), "ratio": round(ratio, 1)})
     n = len(ratios)

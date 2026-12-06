@@ -63,10 +63,12 @@ def test_review_from_notes_and_stats() -> None:
                    _note("a", "поправил", "2026-12-02T11:00:00Z")]},
         {"notes": [_note("c", "просто коммент", "2026-12-03T10:00:00Z")]},
         {"notes": [_note("b", "approved this merge request", "2026-12-04T10:00:00Z", system=True)]},
+        {"notes": [_note("c", "approved this merge request", "2026-12-04T11:00:00Z", system=True)]},
+        {"notes": [_note("uk.web.ai.bot", "issue: бот", "2026-11-30T10:00:00Z")]},
         {"notes": [_note("b", "added 1 commit", "2026-12-01T11:00:00Z", system=True)]},
     ]
     r = review_from_notes(base, disc)
-    assert r.first_responder == "b" and r.reviewers == ("b", "c")
+    assert r.first_responder == "b" and r.reviewers == ("b", "c") and r.approvals == 2
     assert (r.comments, r.comments_convention, r.blocking, r.blocking_resolved_by_other) == (2, 1, 1, 1)
 
     lonely = ReviewInfo(author="a", repo="r", iid=2, title="t2", url="u2", state="merged",
@@ -192,7 +194,7 @@ def test_adapter_parses_who_added_to_sprint() -> None:
     d = client.issue_details(["DM-1"])["DM-1"]
     assert d.sprint_added == ((7, "g.golovin", "2026-12-01T10:00:00.000+0300"),)
     assert d.has_thread_link and d.sprint_names == ("26 Q4 S5 (30.11 - 13.12)",)
-    assert d.last_activity is not None
+    assert d.last_activity is None  # a sprint move and a label edit are not movement
     assert d.approved_by == "g.golovin"
 
 
@@ -248,16 +250,16 @@ async def test_flow_api(session_factory) -> None:
     closed_kpi = {k["metric"]: k for k in http.get("/api/flow/kpi", params={"sprint": "5"}).json()}
     assert closed_kpi["Выполнение плана спринта 26 Q4 S5"]["value"] == "100%"
     rule = kpi["Влёты в спринт не по правилу"]
-    assert rule["value"] == "1 шт" and rule["status_text"] == "внимание" and rule["process"] == "Ведение спринта"
-    assert kpi["Взято SP к обычно закрываемым"]["norm"] == "до 110%"
+    assert rule["value"] == "1" and rule["status_text"] == "внимание" and rule["process"] == "Ведение спринта"
+    assert kpi["Взято SP к обычно закрываемым"]["norm"] == "до ×1.1"
     tiles = http.get("/api/flow/kpi/tiles", params={"process": "Ведение спринта"}).json()
-    t = next(x for x in tiles if x["name"].startswith("Влёты не по правилу"))
+    t = next(x for x in tiles if x["name"].startswith("Влёты мимо процесса"))
     assert t["name"].endswith("(норма 0)")
     assert t["value"] == 1 and t["unit"] == "suffix: шт" and t["color"] == "#FF9830"
     assert all(x["name"] != x.get("metric") for x in tiles)
     canvas = http.get("/api/flow/kpi/canvas").json()[0]
-    i = next(k for k, v in canvas.items() if v == "Влёты не по правилу").split("_")[0]
-    assert canvas[f"{i}_value"].startswith("1 шт") and canvas[f"{i}_norm"] == "норма: 0" and canvas[f"{i}_status"] == 1
+    i = next(k for k, v in canvas.items() if v == "Влёты мимо процесса").split("_")[0]
+    assert canvas[f"{i}_value"].startswith("1") and canvas[f"{i}_norm"] == "норма: 0" and canvas[f"{i}_status"] == 1
 
     scope = http.get("/api/flow/list", params={"kind": "scope"}).json()
     assert [s["key"] for s in scope] == ["DM-699"]
@@ -271,7 +273,7 @@ async def test_flow_api(session_factory) -> None:
     assert {g["chart"] for g in groups} == {"Обещание"} and groups[2]["value"] == 6.0
     assert groups[2]["name"] == "Закрыто всего, SP"
     assert {g["status"] for g in groups} <= {0, 1, 2, 3} and groups[1]["norm"].endswith("норма: до ×1.1")
-    assert kpi["Открытый техдолг (dmp-tech)"]["value"] == "1 шт"
+    assert kpi["Открытый техдолг (dmp-tech)"]["value"] == "1"
 
     norm = http.get("/api/flow/people/norm").json()
     assert norm[0]["assignee"] == "alice" and norm[0]["tasks"] == 3.0
@@ -333,7 +335,8 @@ def test_median_tiles_colour_volumes_by_ratio_and_show_trend() -> None:
     assert t["Закрыто всего"]["status"] == 2 and t["Закрыто всего"]["norm"] == "48% плана, норма: от 90%"
     assert t["Закрыто из плана"]["status"] == 0  # 40 of 43 closed came from the plan
     assert t["Выполнение плана"]["status"] == 2 and t["Выполнение плана"]["label"] == "44%"
-    assert t["Техдолг"]["status"] == 2 and t["Техдолг"]["arrow"].endswith("ꜛ")  # 13 against 10
+    assert t["Техдолг"]["status"] == 3  # no baseline given: judged by the quarter only
+    assert t["Техдолг"]["arrow"].endswith("ꜛ")  # 13 against 10
     assert t["Техдолг"]["arrow_status"] == 2  # debt grows: away from the norm
     assert t["Техдолг"]["label"].startswith(t["Техдолг"]["median"]) and t["Выполнение плана"]["arrow"] == "\u00a0"
     assert t["Без статуса"]["status"] == 2  # graded even before the duty process starts
@@ -359,5 +362,44 @@ def test_spread_arrow_compares_with_window_one_sprint_earlier() -> None:
              "value": "3.5 п.п.", "norm": "до 10", "status": 0}]
     prev = [{"metric": "Разброс выполнения плана за 6 спринтов", "num": 3.5}]
     c = kpi_canvas(rows, prev)
-    i = next(k for k, v in c.items() if v == "Разброс плана").split("_")[0]
+    i = next(k for k, v in c.items() if v == "Стабильность плана").split("_")[0]
     assert c[f"{i}_arrow"].endswith("ꜜ") and c[f"{i}_dir"] == 0  # less spread: towards the norm
+
+
+def test_convention_short_forms_bots_and_start_date() -> None:
+    from virtual_dev.application.services.process_metrics import is_blocking, is_bot, is_convention
+
+    for body in ("sug: так лучше", "ques: зачем?", "quest block: стоп", "issue block: тудушки",
+                 "suggestion (blocking): x", "nit: x"):
+        assert is_convention(body), body
+    assert is_blocking("issue block: x") and is_blocking("quest block: x") and is_blocking("issue: x")
+    assert not is_blocking("sug: x") and not is_blocking("suggestion (non-blocking): x")
+    assert not is_convention("просто текст") and not is_convention("```suggestion:-1+0 x")
+    assert is_bot("uk.web.ai.bot") and is_bot("uk.datamining.aidev") and not is_bot("k.klimovskikh")
+
+    base = ReviewInfo(author="a", repo="r", iid=1, title="t", url="u", state="merged",
+                      created_at="2026-11-10T10:00:00Z", merged_at="2026-11-20T10:00:00Z")
+    r = review_from_notes(base, [{"notes": [_note("b", "старый коммент", "2026-11-12T10:00:00Z")]},
+                                 {"notes": [_note("b", "sug: новый", "2026-11-17T10:00:00Z")]}])
+    assert (r.comments, r.comments_convention) == (1, 1)  # before 16.11.2026 not judged
+
+
+def test_baseline_is_previous_quarter_median() -> None:
+    from types import SimpleNamespace
+
+    from virtual_dev.presentation.web import flow_metrics as fm
+
+    def row(name: str, bugs: int, state: str = "closed") -> SimpleNamespace:
+        return SimpleNamespace(name=name, state=state, process_json={"bugs": {"prod": bugs}},
+                               developers_json=[], unplanned_json=[], sprint_id=name)
+
+    rows = [row("26 Q3 S1", 1), row("26 Q3 S2", 2), row("26 Q3 S3", 3),
+            row("26 Q4 S1", 9), row("26 Q4 S2", 11), row("26 Q4 S3", 7, "active")]
+    orig = fm.process_row
+    fm.process_row = lambda r: {"bugs_prod": r.process_json["bugs"]["prod"]}
+    try:
+        b = fm.Baseline(rows, rows[-1])
+        assert b.value("bugs_prod") == 2 and b.norm("bugs_prod") == "до 2 (медиана Q3)"
+        assert b.status(7, "bugs_prod") == 2 and b.status(2, "bugs_prod") == 0
+    finally:
+        fm.process_row = orig

@@ -63,7 +63,7 @@ from virtual_dev.infrastructure.db.models import SprintMetricsRow
 _MSK = timezone(timedelta(hours=3))
 
 # Bump when the computation changes: closed sprints get recomputed once.
-METRICS_VERSION = 13
+METRICS_VERSION = 14
 
 _REPORT_BUCKETS = (
     "completedIssues",
@@ -420,7 +420,7 @@ class SprintMetricsCollector:
         try:
             ready = await asyncio.to_thread(self._client.search_details, BACKLOG_READY_JQL)
             before = [v for at, v in self._velocity if sprint.start is None or (at and at < sprint.start)]
-            out["backlog"] = backlog_depth(ready, before)
+            out["backlog"] = backlog_depth(ready, before, now)
         except Exception:
             logger.exception("sprint metrics: backlog depth failed")
         if self._chat.get("krus") is not None:

@@ -109,12 +109,14 @@ class IssueDetail:
     # Who put the dm-tl-approved label (approval of a mid-sprint addition) and when.
     approved_by: str = ""
     approved_at: str = ""
-    # Last change of any kind (changelog entry or worklog) — "is it moving?".
+    # Last status change or worklog — "is it moving?" (sprint moves and label edits do not count).
     last_activity: datetime | None = None
     # Description links a Mattermost thread (the urgency rule asks for one).
     has_thread_link: bool = False
     # Every status change: (ISO time, from, to), oldest first.
     status_changes: tuple[tuple[str, str, str], ...] = ()
+    # When the Story Points were last set (creation if never changed).
+    sp_set_at: datetime | None = None
 
 
 @dataclass

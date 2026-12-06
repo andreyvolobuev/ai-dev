@@ -49,11 +49,21 @@ REVIEW_FIRST_RESPONSE_WD = 1.0
 REVIEW_MERGE_WD = 4.0
 STALE_WD = 3.0
 
+# Code Review convention (Confluence 644852788, 16.11.2026): «<type> (blocking): <comment>».
+# The team also writes short forms («sug:», «ques:», «issue block:»): they count too.
 _CONVENTION_RE = re.compile(
-    r"^\s*(?:\*\*)?(nit|nitpick|issue|question|suggestion|praise)\s*"
-    r"(\(\s*(non-)?blocking\s*\))?\s*(?:\*\*)?\s*:",
+    r"^\s*(?:\*\*)?(nitpick|nit|issue|question|quest|ques|suggestion|sug|praise)\s*"
+    r"(\(\s*(non-)?block(?:ing)?\s*\)|(?<=\s)(non-)?block(?:ing)?)?\s*(?:\*\*)?\s*:",
     re.IGNORECASE,
 )
+CONVENTION_SINCE = datetime(2026, 11, 16, tzinfo=UTC)  # comments before the convention are not judged
+# Bots that comment on MRs (AI review) are not reviewers.
+_BOT_RE = re.compile(r"(?:^|[._-])bot$|aidev", re.IGNORECASE)
+MIN_APPROVALS = 2  # team agreement: two approvals to merge
+
+
+def is_bot(login: str) -> bool:
+    return bool(_BOT_RE.search(login or ""))
 
 
 # --------------------------------------------------------------- helpers
@@ -116,7 +126,7 @@ def is_blocking(body: str) -> bool:
     kind = m.group(1).lower()
     if kind == "issue":
         return True
-    return bool(m.group(2)) and not m.group(3)
+    return bool(m.group(2)) and not (m.group(3) or m.group(4))
 
 
 # ------------------------------------------------------------ scope change
@@ -218,6 +228,7 @@ class ReviewInfo:
     blocking: int = 0
     blocking_resolved_by_other: int = 0  # resolved by someone else than the comment author
     blocking_open: int = 0
+    approvals: int = 0  # distinct people (not the author, not bots) who approved
     resolved_by_other: tuple[str, ...] = field(default_factory=tuple)
     draft: bool = False  # still a Draft: does not wait for a review
     ready_at: str = ""  # last "marked as ready": the wait for a review starts here
@@ -239,6 +250,7 @@ def review_from_notes(base: ReviewInfo, discussions: list[dict[str, Any]]) -> Re
     first_at: datetime | None = None
     first_who = ""
     reviewers: list[str] = []
+    approvers: set[str] = set()
     for disc in discussions:
         notes = disc.get("notes") or []
         for idx, note in enumerate(notes):
@@ -249,10 +261,15 @@ def review_from_notes(base: ReviewInfo, discussions: list[dict[str, Any]]) -> Re
                 at_ready = _parse(note.get("created_at"))
                 if at_ready is not None and (not base.ready_at or at_ready.isoformat() > base.ready_at):
                     base.ready_at = at_ready.isoformat()
-            if not who or who == base.author:
+            if not who or who == base.author or is_bot(who):
+                continue
+            if system and body.lower().startswith("unapproved"):
+                approvers.discard(who)
                 continue
             if system and not body.lower().startswith("approved"):
                 continue
+            if system:
+                approvers.add(who)
             at = _parse(note.get("created_at"))
             if at is not None and (first_at is None or at < first_at):
                 first_at, first_who = at, who
@@ -260,9 +277,10 @@ def review_from_notes(base: ReviewInfo, discussions: list[dict[str, Any]]) -> Re
                 reviewers.append(who)
             if system or idx != 0:
                 continue
-            base.comments += 1
-            if is_convention(body):
-                base.comments_convention += 1
+            if at is not None and at >= CONVENTION_SINCE:
+                base.comments += 1
+                if is_convention(body):
+                    base.comments_convention += 1
             if is_blocking(body):
                 base.blocking += 1
                 if note.get("resolved"):
@@ -273,6 +291,7 @@ def review_from_notes(base: ReviewInfo, discussions: list[dict[str, Any]]) -> Re
                 elif note.get("resolvable", True):
                     base.blocking_open += 1
     base.reviewers = tuple(reviewers)
+    base.approvals = len(approvers)
     if first_at is not None:
         base.first_response_at = first_at.isoformat()
         base.first_responder = first_who
@@ -319,8 +338,9 @@ def review_stats(
             merge.append(wd)
             if wd > REVIEW_MERGE_WD:
                 over4.append({**row, "merge_wd": round(wd, 1)})
-            if not r.reviewers:
-                no_review.append(row)
+            # «no_review» = merged with fewer than MIN_APPROVALS approvals of people.
+            if r.approvals < MIN_APPROVALS:
+                no_review.append({**row, "approvals": r.approvals})
             if r.blocking_open:
                 blocking_viol.append({**row, "problem": f"смержен с открытыми blocking: {r.blocking_open}"})
         elif r.state == "opened" and not draft:

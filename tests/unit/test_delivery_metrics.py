@@ -244,3 +244,21 @@ def test_estimate_accuracy() -> None:
     r = estimate_accuracy([_o("A"), _o("B"), _o("C"), _o("Q")], det, hours_per_sp=6, jira_url="j")
     assert r["closed"] == 2 and r["accurate"] == 1 and r["no_hours"] == 1
     assert r["list"][0]["key"] == "B" and r["list"][0]["ratio"] == 2.5
+
+
+def test_backlog_depth_skips_old_estimates() -> None:
+    now = datetime(2026, 12, 6, tzinfo=UTC)
+    ready = {"A": IssueDetail(key="A", story_points=10, sp_set_at=now - timedelta(days=10)),
+             "B": IssueDetail(key="B", story_points=30, sp_set_at=now - timedelta(days=200))}
+    r = backlog_depth(ready, [10, 10, 10], now)
+    assert r["ready_sp"] == 10 and r["stale_estimates"] == 1 and r["depth"] == 1.0
+
+
+def test_estimate_accuracy_small_tasks() -> None:
+    from virtual_dev.application.services.delivery_metrics import estimate_accuracy
+    from virtual_dev.application.services.sprint_metrics import Worklog
+
+    det = {"S": IssueDetail(key="S", worklogs=(Worklog(day="2026-12-01", hours=0.6),)),  # 0.5 SP in 36 min
+           "M": IssueDetail(key="M", worklogs=(Worklog(day="2026-12-01", hours=1),))}  # 2 SP in 1 h
+    r = estimate_accuracy([_o("S", sp=0.5), _o("M", sp=2)], det, hours_per_sp=6, jira_url="j")
+    assert r["accurate"] == 1 and r["list"][0]["key"] == "M"
