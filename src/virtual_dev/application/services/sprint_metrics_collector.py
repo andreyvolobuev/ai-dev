@@ -109,6 +109,7 @@ REQUESTS_CHANNEL = "team-data-mining"
 DUTY_CHANNELS = ("data-mining-alerts", "dm-sources-alerts", "pts-alerts", "sd-bots-alerts")
 KRUS_CHANNEL = "krusenstern-prod-alerts"
 KRUS_LOOKBACK_DAYS = 60
+KRUS_ENABLED = False
 # Keys measured only while the sprint runs: kept when the sprint closes.
 SNAPSHOT_KEYS = ("backlog", "krus_open")
 
@@ -451,7 +452,9 @@ class SprintMetricsCollector:
                 logger.warning("sprint metrics: channel {} unavailable: {}", name, exc)
                 unavailable.append(name)
         krus: dict[str, dict[str, Any]] | None = None
-        if any(str(s.get("state")).lower() == "active" for s in todo):
+        # krusenstern-prod-alerts gets thousands of posts a day: paging its history takes
+        # half an hour, too slow for an hourly tick. Off until there is a cheaper source.
+        if KRUS_ENABLED and any(str(s.get("state")).lower() == "active" for s in todo):
             try:
                 krus = await asyncio.to_thread(
                     mm.posts_since, KRUS_CHANNEL, datetime.now(UTC) - timedelta(days=KRUS_LOOKBACK_DAYS),
