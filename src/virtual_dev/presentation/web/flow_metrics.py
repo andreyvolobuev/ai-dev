@@ -141,15 +141,28 @@ def tile_name(metric: str) -> str:
     return next((short for prefix, short in TILE_NAMES if metric.startswith(prefix)), metric)
 
 
-def kpi_tiles(rows: list[dict[str, Any]], process: str = "") -> list[dict[str, Any]]:
-    """Traffic light rows as tiles: short name, number, Grafana unit, colour of the status."""
-    return [
-        {"name": tile_name(r["metric"]), "value": r["num"],
-         "unit": "percent" if r["unit"] == "%" else f"suffix: {r['unit']}",
-         "decimals": 0 if r["unit"] == "шт" else 1,
-         "color": TILE_COLORS.get(r["status"], TILE_COLORS[None]), "status": r["status_text"]}
-        for r in rows if not process or r["process"] == process
-    ]
+def kpi_tiles(rows: list[dict[str, Any]], process: str = "",
+              prev: list[dict[str, Any]] | None = None) -> list[dict[str, Any]]:
+    """Traffic light rows as tiles: short name with a small trend arrow and the norm,
+    number, Grafana unit, colour of the status. ``prev`` = the previous sprint's rows."""
+    before = {tile_name(r["metric"]): r["num"] for r in prev or []}
+    out = []
+    for r in rows:
+        if process and r["process"] != process:
+            continue
+        short = tile_name(r["metric"])
+        old, new = before.get(short), r["num"]
+        arrow = "" if old is None or new is None or old == new else (" ↑" if new > old else " ↓")
+        norm = str(r["norm"]).replace("–", "-")
+        out.append({
+            "name": f"{short}{arrow} (норма {norm})",
+            "value": new,
+            "unit": "percent" if r["unit"] == "%" else f"suffix: {r['unit']}",
+            "decimals": 0 if r["unit"] == "шт" else 1,
+            "color": TILE_COLORS.get(r["status"], TILE_COLORS[None]),
+            "status": r["status_text"],
+        })
+    return out
 
 
 def _covered_avail(d: dict[str, Any]) -> float | None:
@@ -610,7 +623,11 @@ def build_router(factory: async_sessionmaker[AsyncSession]) -> APIRouter:
     async def kpi_tiles_api(sprint: str = "current", process: str = "") -> list[dict[str, Any]]:
         rows = await rows_sorted()
         cur = pick(rows, sprint)
-        return kpi_tiles(sprint_kpi(rows, cur), process) if cur is not None else []
+        if cur is None:
+            return []
+        idx = rows.index(cur)
+        prev = next((r for r in reversed(rows[:idx]) if r.state == "closed"), None)
+        return kpi_tiles(sprint_kpi(rows, cur), process, sprint_kpi(rows, prev) if prev is not None else None)
 
     @router.get("/api/flow/pipeline")
     async def pipeline(n: int = 12) -> list[dict[str, Any]]:

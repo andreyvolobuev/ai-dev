@@ -251,7 +251,8 @@ async def test_flow_api(session_factory) -> None:
     assert rule["value"] == "1 шт" and rule["status_text"] == "внимание" and rule["process"] == "Ведение спринта"
     assert kpi["Взято SP к обычно закрываемым"]["norm"] == "до 110%"
     tiles = http.get("/api/flow/kpi/tiles", params={"process": "Ведение спринта"}).json()
-    t = next(x for x in tiles if x["name"] == "Влёты не по правилу")
+    t = next(x for x in tiles if x["name"].startswith("Влёты не по правилу"))
+    assert t["name"].endswith("(норма 0)")
     assert t["value"] == 1 and t["unit"] == "suffix: шт" and t["color"] == "#FF9830"
     assert all(x["name"] != x.get("metric") for x in tiles)
 
