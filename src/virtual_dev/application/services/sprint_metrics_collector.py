@@ -64,7 +64,7 @@ from virtual_dev.infrastructure.db.models import SprintMetricsRow
 _MSK = timezone(timedelta(hours=3))
 
 # Bump when the computation changes: closed sprints get recomputed once.
-METRICS_VERSION = 14
+METRICS_VERSION = 15
 
 _REPORT_BUCKETS = (
     "completedIssues",
@@ -411,6 +411,7 @@ class SprintMetricsCollector:
             out["punted"] = punted_by_status(metrics.issues, details, at=at_punt, jira_url=self._jira_url)
             out["flow"] = flow_times(metrics.issues, details, start=start_dt, end=end_dt, now=now)
             out.update(self._chat_metrics(start_dt, end_dt, now))
+            await self._poker_titles(out)
         out["zero_sp_plan"] = zero_sp_plan(metrics.issues, details, self._jira_url)
         out["estimate"] = estimate_accuracy(metrics.issues, details, hours_per_sp=6.0, jira_url=self._jira_url)
         if not active:
@@ -514,6 +515,21 @@ class SprintMetricsCollector:
             out["alerts"]["unavailable"] = [x for x in c["unavailable"] if x in self._duty_channels]
             out["alerts"]["duty_started"] = self._duty_start is not None and end.date() > self._duty_start
         return out
+
+    async def _poker_titles(self, out: dict[str, Any]) -> None:
+        """Poker rounds know only the issue key: add its title from Jira."""
+        rows = (out.get("poker") or {}).get("list") or []
+        keys = sorted({r["key"] for r in rows if r.get("key")})
+        if not keys:
+            return
+        try:
+            raw = await asyncio.to_thread(self._client.raw_search, f"key in ({', '.join(keys)})", ["summary"])
+        except Exception:
+            logger.warning("sprint metrics: poker titles failed")
+            return
+        titles = {i.get("key"): (i.get("fields") or {}).get("summary") or "" for i in raw}
+        for r in rows:
+            r["title"] = titles.get(r.get("key"), "")
 
     async def _reviews(self, mrs: list[MergeRequestInfo], now: datetime) -> dict[str, Any]:
         own = [m for m in mrs if m.repo.split("/")[0] in self._own_groups]
