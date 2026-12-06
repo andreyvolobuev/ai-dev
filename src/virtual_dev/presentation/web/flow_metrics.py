@@ -143,7 +143,7 @@ TILE_NAMES: list[tuple[str, str]] = [
     ("Темп спринта", "Темп спринта"),
     ("Открытые баги прода", "Открытые баги прода"),
     ("Доля blocking", "Доля blocking"),
-    ("Пустые апрувы", "Пустые апрувы"),
+    ("Автоапрувы", "Автоапрувы"),
 ]
 TILE_COLORS = {OK: "#73BF69", WATCH: "#FF9830", BAD: "#F2495C", None: "#6e6e6e"}
 
@@ -716,7 +716,7 @@ def sprint_kpi(rows: list[SprintMetricsRow], cur: SprintMetricsRow) -> list[dict
                     _status(rv.get("blocking_pct"), lambda x: x <= 50, lambda x: x <= 70),
                     "Blocking держит MR до решения автора комментария; по конвенции его ставят, только когда "
                     "без правки мержить нельзя. Комментарии с 16.11.2026"))
-    out.append(_row("Код-ревью", "Пустые апрувы", rv.get("empty_approvals_pct"), "%", "до 20%",
+    out.append(_row("Код-ревью", "Автоапрувы", rv.get("empty_approvals_pct"), "%", "до 20%",
                     _status(rv.get("empty_approvals_pct"), lambda x: x <= 20, lambda x: x <= 35),
                     "Апрув без единого комментария апрувера в MR больше 50 изменённых строк"))
     out.append(_row("Код-ревью", "Комментарии ревью не по конвенции", _nonconv(rv), "%", "до 20%",
@@ -828,7 +828,7 @@ TREND_SERIES: list[tuple[str, str, str, str, str]] = [
     ("Ревью: скорость", "Мерж, P75", "t", "merge_p75", "дн."),
     ("Ревью: нарушения", "Без ревью", "t", "no_review_pct", "%"),
     ("Ревью: нарушения", "Доля blocking", "t", "blocking_pct", "%"),
-    ("Ревью: нарушения", "Пустые апрувы", "t", "empty_approvals_pct", "%"),
+    ("Ревью: нарушения", "Автоапрувы", "t", "empty_approvals_pct", "%"),
     ("Ревью: цикл", "Цикл ревью, P75", "t", "cycle_p75", "дн."),
     ("Ревью: цикл", "Раундов, P75", "t", "rounds_p75", ""),
     ("Комментируют ревью", "Комментируют", "t", "commenters", "чел."),
