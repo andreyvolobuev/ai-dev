@@ -450,7 +450,8 @@ class SprintMetricsCollector:
                 channels[name] = await asyncio.to_thread(mm.posts_since, name, since)
             except Exception as exc:
                 logger.warning("sprint metrics: channel {} unavailable: {}", name, exc)
-                unavailable.append(name)
+                if ": 404" not in str(exc):  # a channel not created yet is not "no access"
+                    unavailable.append(name)
         krus: int | None = None
         if any(str(s.get("state")).lower() == "active" for s in todo):
             # Open alerts are pinned until resolved: one cheap call instead of paging
