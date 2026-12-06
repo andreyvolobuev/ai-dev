@@ -220,7 +220,7 @@ def quarter_report(
         "list": [
             {"key": i["key"], "title": i["title"], "url": f"{jira_url}/browse/{i['key']}",
              "status": i["status"], "sp": i["sp"], "row": dict(PART_ROWS)[_part(i)],
-             "multi": multi(i), "slip": SLIP_MARK in i["title"]}
+             "multi": "да" if multi(i) else "", "slip": SLIP_MARK if SLIP_MARK in i["title"] else ""}
             for i in sorted(base, key=lambda x: x["key"])
         ],
     }
