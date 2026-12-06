@@ -95,7 +95,60 @@ def _zero(v: Any) -> int | None:
 def _row(process: str, metric: str, value: Any, unit: str, norm: str, status: int | None,
          hint: str = "") -> dict[str, Any]:
     return {"process": process, "metric": metric, "value": _fmt(value, unit), "norm": norm,
-            "status": status, "status_text": STATUS_TEXT.get(status), "hint": hint}
+            "status": status, "status_text": STATUS_TEXT.get(status), "hint": hint,
+            "num": _num(value), "unit": unit}
+
+
+# Short tile names for the traffic light as tiles (prefix of the full metric name -> tile name).
+TILE_NAMES: list[tuple[str, str]] = [
+    ("Выполнение плана спринта", "План выполнен"),
+    ("Выполнение плана аналитики", "План аналитики/QA"),
+    ("Разброс выполнения", "Разброс плана"),
+    ("Взято SP", "Загрузка"),
+    ("Цели спринта", "Цели спринта"),
+    ("Глубина бэклога", "Глубина бэклога"),
+    ("Доля SP бизнес", "Доля bus"),
+    ("Влёты", "Влёты не по правилу"),
+    ("Задачи в работе без движения", "Простой > 3 дн."),
+    ("Максимум SP", "Пик дня"),
+    ("Вылеты", "Вылеты"),
+    ("Время, списанное", "Видно времени"),
+    ("Задачи спринта не по DoR", "Не по DoR"),
+    ("Внешние тикеты", "Внешние тикеты"),
+    ("Задачи, оценённые точно", "Точность оценки"),
+    ("Оценки с большим разбросом", "Разброс оценок"),
+    ("Время до первого ответа", "Ответ ревью P75"),
+    ("MR дольше", "MR > 4 дн."),
+    ("MR смержены без ревью", "Без ревью"),
+    ("Доля ревью", "Ревью у одного"),
+    ("Комментарии ревью", "Не по конвенции"),
+    ("Нарушения правил blocking", "Blocking"),
+    ("MR без задачи", "MR без задачи"),
+    ("Баги на проде", "Баги на проде"),
+    ("Ответ заказчику", "Ответ заказчику"),
+    ("Алерты с реакцией", "Реакция на алерты"),
+    ("Алерты без статуса", "Без статуса"),
+    ("Алертов в неделю", "Алертов в неделю"),
+    ("Открыто в krusenstern", "Открыто в krus"),
+    ("Открытый техдолг", "Техдолг"),
+    ("Открытый саппорт", "Саппорт"),
+    ("Договорённости ретро", "Ретро переехали"),
+]
+TILE_COLORS = {OK: "#73BF69", WATCH: "#FF9830", BAD: "#F2495C", None: "#6e6e6e"}
+
+
+def tile_name(metric: str) -> str:
+    return next((short for prefix, short in TILE_NAMES if metric.startswith(prefix)), metric)
+
+
+def kpi_tiles(rows: list[dict[str, Any]], process: str = "") -> list[dict[str, Any]]:
+    """Traffic light rows as tiles: short name, number, Grafana unit, colour of the status."""
+    return [
+        {"name": tile_name(r["metric"]), "value": r["num"],
+         "unit": "percent" if r["unit"] == "%" else f"suffix: {r['unit']}",
+         "color": TILE_COLORS.get(r["status"], TILE_COLORS[None]), "status": r["status_text"]}
+        for r in rows if not process or r["process"] == process
+    ]
 
 
 def _covered_avail(d: dict[str, Any]) -> float | None:
@@ -551,6 +604,12 @@ def build_router(factory: async_sessionmaker[AsyncSession]) -> APIRouter:
         rows = await rows_sorted()
         cur = pick(rows, sprint)
         return sprint_kpi(rows, cur) if cur is not None else []
+
+    @router.get("/api/flow/kpi/tiles")
+    async def kpi_tiles_api(sprint: str = "current", process: str = "") -> list[dict[str, Any]]:
+        rows = await rows_sorted()
+        cur = pick(rows, sprint)
+        return kpi_tiles(sprint_kpi(rows, cur), process) if cur is not None else []
 
     @router.get("/api/flow/pipeline")
     async def pipeline(n: int = 12) -> list[dict[str, Any]]:
