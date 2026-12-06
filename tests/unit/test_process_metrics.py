@@ -257,7 +257,7 @@ async def test_flow_api(session_factory) -> None:
     assert all(x["name"] != x.get("metric") for x in tiles)
     canvas = http.get("/api/flow/kpi/canvas").json()[0]
     i = next(k for k, v in canvas.items() if v == "Влёты не по правилу").split("_")[0]
-    assert canvas[f"{i}_value"] == "1 шт" and canvas[f"{i}_norm"] == "норма: 0" and canvas[f"{i}_status"] == 1
+    assert canvas[f"{i}_value"].startswith("1 шт") and canvas[f"{i}_norm"] == "норма: 0" and canvas[f"{i}_status"] == 1
 
     scope = http.get("/api/flow/list", params={"kind": "scope"}).json()
     assert [s["key"] for s in scope] == ["DM-699"]
@@ -333,6 +333,20 @@ def test_median_tiles_colour_volumes_by_ratio_and_show_trend() -> None:
     assert t["Закрыто всего"]["status"] == 2 and t["Закрыто всего"]["norm"] == "48% плана, норма: от 90%"
     assert t["Закрыто из плана"]["status"] == 0  # 40 of 43 closed came from the plan
     assert t["Выполнение плана"]["status"] == 2 and t["Выполнение плана"]["label"] == "44%"
-    assert t["Техдолг"]["status"] == 2 and t["Техдолг"]["label"].endswith("ꜛ")  # 13 against 10
+    assert t["Техдолг"]["status"] == 2 and t["Техдолг"]["arrow"].endswith("ꜛ")  # 13 against 10
+    assert t["Техдолг"]["arrow_status"] == 2  # debt grows: away from the norm
+    assert t["Техдолг"]["label"].startswith(t["Техдолг"]["median"]) and t["Выполнение плана"]["arrow"] == "\u00a0"
     assert t["Без статуса"]["status"] == 2  # graded even before the duty process starts
     assert t["Обычно закрываем"]["status"] == 3 and t["Обычно закрываем"]["norm"] == "\u00a0"
+
+
+def test_trend_arrow_colour_and_overlay() -> None:
+    from virtual_dev.presentation.web.flow_metrics import toward, with_arrow
+
+    assert toward("up", 40, 67) == 0 and toward("up", 67, 40) == 2
+    assert toward("down", 3, 1) == 0 and toward((80, 100), 44, 60) == 0
+    assert toward((80, 100), 85, 95) == 3 and toward(None, 1, 2) == 3
+    value, arrow = with_arrow("67.3%", "ꜛ")
+    assert value.startswith("67.3%") and arrow.endswith("ꜛ")
+    assert value.strip() == "67.3%" and arrow.strip() == "ꜛ"
+    assert with_arrow("0 шт", "") == ("0 шт", "\u00a0")

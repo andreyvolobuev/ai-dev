@@ -143,12 +143,85 @@ def tile_name(metric: str) -> str:
 
 # Canvas shows a "set text" placeholder for an empty string: blank fields get a no-break space.
 NBSP = "\u00a0"
+GREY = 3  # no verdict: no data or no norm
+
+# The trend arrow sits right after the number but has its own colour, so it is a separate
+# canvas element laid exactly over the number's text element. Both are centred, so the
+# number's text ends with a blank as wide as the arrow, and the arrow's text starts with a
+# blank as wide as the number. Widths of Grafana's font (Inter), in em.
+_EM = {
+    "0": .631, "1": .407, "2": .610, "3": .618, "4": .646, "5": .608, "6": .620, "7": .566,
+    "8": .619, "9": .620, ".": .288, ",": .288, "%": .982, " ": .281, "-": .460, "+": .662,
+    "±": .662, "×": .662, "S": .642, "P": .639, "з": .494, "а": .562, "д": .628, "ч": .578,
+    "н": .591, "ш": .822, "т": .466, "с": .571, "п": .588, "р": .612, NBSP: .281,
+}
+_BLANKS = [("\u2003", 1.0), ("\u2007", .648), ("\u2002", .5), ("\u2004", .334), ("\u2008", .288),
+           ("\u2005", .25), ("\u2009", .182), ("\u2006", .166), ("\u200a", .091)]
+_ARROW_EM = .602  # ꜛ / ꜜ (U+A71B / U+A71C): small raised arrows
+THIN = "\u2009"
+
+
+def _blank(width: float) -> str:
+    """Spaces as wide as ``width`` em (Unicode spaces do not collapse in HTML)."""
+    out = []
+    for ch, w in _BLANKS:
+        while width >= w - .045:
+            out.append(ch)
+            width -= w
+    return "".join(out)
+
+
+def with_arrow(text: str, arrow: str) -> tuple[str, str]:
+    """(number text, arrow text) for two centred elements laid over each other."""
+    if not arrow:
+        return text, NBSP
+    return text + THIN + _blank(_ARROW_EM), _blank(sum(_EM.get(c, .6) for c in text)) + THIN + arrow
+
+
+Direction = str | tuple[float, float] | None  # "up" / "down" is better, or the norm range
+
+
+def toward(direction: Direction, old: Any, new: Any) -> int:
+    """Colour of the trend arrow: 0 = towards the norm, 2 = away from it, 3 = neither."""
+    a, b = _num(old), _num(new)
+    if direction is None or a is None or b is None or a == b:
+        return GREY
+    if direction == "up":
+        return OK if b > a else BAD
+    if direction == "down":
+        return OK if b < a else BAD
+    lo, hi = direction  # type: ignore[misc]
+
+    def dist(x: float) -> float:
+        return max(lo - x, 0.0, x - hi)
+
+    if dist(b) == dist(a):
+        return GREY
+    return OK if dist(b) < dist(a) else BAD
+
+
+def _arrow(old: Any, new: Any) -> str:
+    a, b = _num(old), _num(new)
+    if a is None or b is None or a == b:
+        return ""
+    return "ꜛ" if b > a else "ꜜ"
+
+
+# Better direction of each traffic-light tile, by its index in TILE_NAMES.
+TILE_DIRS: list[Direction] = [
+    (80, 100), (80, 100), "down", "down", "up", "up", (40, 60),
+    "down", "down", "down", "down", "up",
+    "down", "down", "up", "down",
+    "down", "down", "down", "down", "down", "down", "down",
+    "down", "up", "up", "down", "down", "down", "down", "down", "down",
+]
 
 
 def kpi_canvas(rows: list[dict[str, Any]], prev: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     """Traffic light for Grafana canvas tiles: one flat row, fields ``t<N>_name / _value /
     _arrow / _norm / _status`` per tile N (index in TILE_NAMES). A metric missing this
-    sprint gets "-" and status 3 (grey)."""
+    sprint gets "-" and status 3 (grey). ``_arrow`` is the trend arrow laid over ``_value``,
+    ``_dir`` its colour: 0 = towards the norm, 2 = away from it."""
     before = {tile_name(r["metric"]): r["num"] for r in prev or []}
     by_name = {tile_name(r["metric"]): r for r in rows}
     out: dict[str, Any] = {}
@@ -157,14 +230,12 @@ def kpi_canvas(rows: list[dict[str, Any]], prev: list[dict[str, Any]] | None = N
         r = by_name.get(short)
         out[f"{k}_name"] = short
         if r is None:
-            out.update({f"{k}_value": "-", f"{k}_arrow": NBSP, f"{k}_norm": NBSP, f"{k}_status": 3})
+            out.update({f"{k}_value": "-", f"{k}_arrow": NBSP, f"{k}_norm": NBSP, f"{k}_status": 3,
+                        f"{k}_dir": GREY})
             continue
         old, new = before.get(short), r["num"]
-        # Small raised arrows (U+A71B / U+A71C) right after the number, in the same text:
-        # a separate element drifts over the number on narrow screens.
-        arrow = "" if old is None or new is None or old == new else ("ꜛ" if new > old else "ꜜ")
-        out[f"{k}_value"] = f"{r['value']}\u2009{arrow}" if arrow else r["value"]
-        out[f"{k}_arrow"] = NBSP
+        out[f"{k}_value"], out[f"{k}_arrow"] = with_arrow(r["value"], _arrow(old, new))
+        out[f"{k}_dir"] = toward(TILE_DIRS[idx], old, new)
         out[f"{k}_norm"] = "норма: " + str(r["norm"]).replace("–", "-")
         out[f"{k}_status"] = r["status"] if r["status"] is not None else 3
     return out
@@ -729,7 +800,22 @@ MEDIAN_CONTEXT: dict[str, Callable[[Medians], str | None]] = {
     **{k: _part(k, ["planned_sp"], "плана")
        for k in ("punted_todo_sp", "punted_progress_sp", "punted_review_sp", "punted_test_sp")},
 }
-GREY = 3  # no verdict: no data or no norm
+
+MEDIAN_DIRS: dict[str, Direction] = {
+    "planned_sp": "down", "done_sp": "up", "done_planned_sp": "up", "commitment_pct": (80, 100),
+    "added_count": "down", "scope_violations": "down", "removed_count": "down",
+    "logged_hours": "up", "invisible_hours": "down", "visible_pct": "up",
+    "first_response_p75": "down", "merge_p75": "down", "no_review_pct": "down",
+    "top_reviewer_pct": "down", "over4_pct": "down", "nonconv_pct": "down",
+    "retro_new": "up", "retro_carried": "down", "retro_closed": "up",
+    "bus_pct": (40, 60), "tech_pct": (20, 40), "sup_pct": (10, 30), "goal_pct": "up",
+    "punted_todo_sp": "down", "punted_progress_sp": "down", "punted_review_sp": "down",
+    "punted_test_sp": "down", "evenness_pct": "down", "bugs_prod": "down",
+    "bugs_prod_urgent": "down", "bugs_fix_wd": "down", "backlog_depth": "up",
+    "tech_open": "down", "sup_open": "down", "requests_in_time_pct": "up", "requests_wh": "down",
+    "estimate_accurate_pct": "up", "poker_big_spread": "down",
+    "alerts_per_week": "down", "alerts_no_status": "down", "alerts_in_time_pct": "up",
+}
 
 
 def _norm_line(norm: str, context: str | None) -> str:
@@ -742,8 +828,9 @@ def median_tiles(pipe: list[dict[str, Any]], proc: list[dict[str, Any]],
                  chart: str = "") -> list[dict[str, Any]]:
     """Median of each trend series over the given closed sprints, with a verdict.
 
-    ``status`` 0/1/2/3 (3 = grey), ``norm`` = «норма: ...», ``label`` = value with
-    a small arrow: the median of the last 3 sprints against the 3 before them.
+    ``status`` 0/1/2/3 (3 = grey), ``norm`` = «норма: ...», ``label`` = the value and
+    ``arrow`` the trend arrow laid over it (see ``with_arrow``): the median of the last 3
+    sprints against the 3 before them; ``arrow_status`` 0 = towards the norm, 2 = away.
     """
     def series(src: str, key: str) -> list[float]:
         data = pipe if src == "p" else proc
@@ -761,8 +848,6 @@ def median_tiles(pipe: list[dict[str, Any]], proc: list[dict[str, Any]],
         tail = [_num(d.get(key)) for d in data]
         recent = _median([v for v in tail[-3:] if v is not None]) if len(tail) >= 6 else None
         before = _median([v for v in tail[-6:-3] if v is not None]) if len(tail) >= 6 else None
-        same = recent is None or before is None or recent == before
-        arrow = "" if same else ("ꜛ" if recent > before else "ꜜ")  # type: ignore[operator]
         norm, rule = MEDIAN_RULES.get(key, ("", None))
         status = rule(m, med, (recent, before)) if rule is not None and m is not None else None
         text = _fmt(m, unit) if vals else "-"
@@ -770,7 +855,8 @@ def median_tiles(pipe: list[dict[str, Any]], proc: list[dict[str, Any]],
             "chart": group, "metric": label, "name": f"{label}, {unit}", "value": m,
             "median": text, "last": _fmt(last, unit) if last is not None else "-",
             "last_sprint": data[-1]["sprint"] if data else "",
-            "label": f"{text}\u2009{arrow}" if arrow else text,
+            **dict(zip(("label", "arrow"), with_arrow(text, _arrow(before, recent)), strict=True)),
+            "arrow_status": toward(MEDIAN_DIRS.get(key), before, recent),
             "norm": _norm_line(norm, MEDIAN_CONTEXT[key](med) if key in MEDIAN_CONTEXT else None),
             "status": GREY if status is None else status,
         })
