@@ -17,7 +17,7 @@ from __future__ import annotations
 import re
 import statistics
 from collections.abc import Callable
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query
@@ -140,6 +140,8 @@ TILE_NAMES: list[tuple[str, str]] = [
     ("Открытый техдолг", "Техдолг"),
     ("Открытый саппорт", "Саппорт"),
     ("Договорённости ретро", "Перенос задач ретро"),
+    ("Темп спринта", "Темп спринта"),
+    ("Открытые баги прода", "Открытые баги прода"),
 ]
 TILE_COLORS = {OK: "#73BF69", WATCH: "#FF9830", BAD: "#F2495C", None: "#6e6e6e"}
 
@@ -216,11 +218,12 @@ def _arrow(old: Any, new: Any) -> str:
 
 # Better direction of each traffic-light tile, by its index in TILE_NAMES.
 TILE_DIRS: list[Direction] = [
-    (80, 100), (80, 100), "down", "down", "up", "up", (40, 60),
+    (80, 100), (80, 100), "down", "down", "up", (1, 3), (40, 60),
     "down", "down", "down", "down", "up",
     "down", "down", "up", "down",
     "down", "down", "down", "down", "down", "down", "down",
     "down", "up", "up", "down", "down", "down", "down", "down", "down",
+    "up", "down",
 ]
 
 
@@ -286,6 +289,24 @@ def _invisible(d: dict[str, Any]) -> float | None:
     return round(max(avail * (100 - vis) / 100, 0.0), 1)
 
 
+def pace_pct(row: SprintMetricsRow, t: dict[str, Any]) -> float | None:
+    """Running sprint: SP closed from the plan / SP an even pace would have closed by now
+    (completed working days of the sprint). None for a closed sprint or on its first day."""
+    if row.state != "active" or row.start_at is None or row.end_at is None:
+        return None
+    msk = timezone(timedelta(hours=3))
+    start = row.start_at.astimezone(msk).date()
+    end = row.end_at.astimezone(msk).date()
+    today = datetime.now(msk).date()
+    total = len(work_days(start, end))
+    done_days = len(work_days(start, today - timedelta(days=1))) if today > start else 0
+    planned = _num(t.get("planned_sp"))
+    if not total or not done_days or not planned:
+        return None
+    ideal = planned * min(done_days, total) / total
+    return round(100.0 * (_num(t.get("done_planned_sp")) or 0) / ideal, 1)
+
+
 def depth_status(v: Any) -> int | None:
     """Backlog depth: 1-3 sprints of ready work; more than 3 is stock that goes stale."""
     return _status(v, lambda x: 1 <= x <= 3, lambda x: x >= 0.5)
@@ -329,6 +350,10 @@ def pipeline_row(row: SprintMetricsRow, typical_sp: float | None = None) -> dict
         "invisible_hours": _invisible(t),
         "visible_pct": t.get("visible_pct"),
         "covered_days": t.get("covered_days"),
+        # Mid-sprint additions in SP: their share of the sprint and how much of them got done.
+        "added_sp_pct": _pct(t.get("added_sp"), (t.get("planned_sp") or 0) + (t.get("added_sp") or 0)),
+        "added_done_pct": _pct(t.get("done_added_sp"), t.get("added_sp")),
+        "active": row.state == "active",
     }
 
 
@@ -396,6 +421,11 @@ def process_row(row: SprintMetricsRow) -> dict[str, Any]:
         "punted_review_sp": _punted_sp(proc, "Review"),
         "punted_test_sp": _punted_sp(proc, "Test"),
         "punted_waiting_sp": _punted_sp(proc, "Ожидание"),
+        "status_ip_p85": ((proc.get("flow") or {}).get("status_p85") or {}).get("In Progress"),
+        "status_review_p85": ((proc.get("flow") or {}).get("status_p85") or {}).get("Review"),
+        "status_test_p85": ((proc.get("flow") or {}).get("status_p85") or {}).get("Test"),
+        "wip_per_person": (proc.get("flow") or {}).get("wip_per_person"),
+        "open_age_median": (proc.get("flow") or {}).get("open_age_median"),
         "evenness_pct": (proc.get("evenness") or {}).get("max_pct"),
         "bugs_prod": bg.get("prod"),
         "bugs_prod_urgent": bg.get("prod_urgent"),
@@ -703,6 +733,18 @@ def sprint_kpi(rows: list[SprintMetricsRow], cur: SprintMetricsRow) -> list[dict
             out.append(_row("Бэклог", title, debt.get(f"{kind}_open"), "шт", usual_norm(f"{kind}_open"),
                             not_above_usual(debt.get(f"{kind}_open"), f"{kind}_open"),
                             f"Обычно {usual(f'{kind}_open')}. Медианный возраст {debt.get(f'{kind}_age_median')} дн."))
+    # -- pace of the running sprint and open prod bugs -----------------------
+    out.append(_row("Ведение спринта", "Темп спринта", pace_pct(cur, t), "%", "от 90%",
+                    _status(pace_pct(cur, t), lambda x: x >= 90, lambda x: x >= 70),
+                    "Закрыто SP из плана к сегодня / сколько было бы при равномерном темпе. "
+                    "Только у идущего спринта"))
+    if bg:
+        opened = bg.get("open_list") or []
+        urgent = sum(1 for b in opened if b.get("priority") in ("Blocker", "Critical"))
+        row = _row("Эксплуатация", "Открытые баги прода", len(opened), "шт", "0 Blocker/Critical",
+                   BAD if urgent else OK, f"Открыто сейчас: {len(opened)}, из них Blocker/Critical: {urgent}")
+        row["norm_note"] = f"Blocker/Critical: {urgent}, норма: 0"
+        out.append(row)
     # -- retro --------------------------------------------------------------
     if retro:
         med = retro.get("closed_sprints_median")
@@ -744,6 +786,13 @@ TREND_SERIES: list[tuple[str, str, str, str, str]] = [
     ("Вылеты", "Review", "t", "punted_review_sp", "SP"),
     ("Вылеты", "Test", "t", "punted_test_sp", "SP"),
     ("Вылеты", "Ожидание", "t", "punted_waiting_sp", "SP"),
+    ("Влёты: SP", "Доля SP на влёты", "p", "added_sp_pct", "%"),
+    ("Влёты: SP", "Закрыто из влетевших", "p", "added_done_pct", "%"),
+    ("Время в статусах", "In Progress, P85", "t", "status_ip_p85", "дн."),
+    ("Время в статусах", "Review, P85", "t", "status_review_p85", "дн."),
+    ("Время в статусах", "Test, P85", "t", "status_test_p85", "дн."),
+    ("WIP", "В работе на человека", "t", "wip_per_person", "задач"),
+    ("Возраст задач", "Незакрытые, медиана", "t", "open_age_median", "дн."),
     ("Равномерность", "Пик дня", "t", "evenness_pct", "%"),
     ("Баги", "На проде", "t", "bugs_prod", "шт"),
     ("Баги", "Из них Blocker/Critical", "t", "bugs_prod_urgent", "шт"),
@@ -883,6 +932,9 @@ MEDIAN_DIRS: dict[str, Direction] = {
     "tech_open": "down", "sup_open": "down", "requests_in_time_pct": "up", "requests_wh": "down",
     "estimate_accurate_pct": "up", "poker_big_spread": "down",
     "alerts_per_week": "down", "alerts_no_status": "down", "alerts_in_time_pct": "up",
+    "added_sp_pct": "down", "added_done_pct": "up", "status_ip_p85": "down",
+    "status_review_p85": "down", "status_test_p85": "down", "wip_per_person": "down",
+    "open_age_median": "down",
 }
 
 
@@ -981,6 +1033,16 @@ def build_router(factory: async_sessionmaker[AsyncSession]) -> APIRouter:
         idx = rows.index(cur)
         prev = next((r for r in reversed(rows[:idx]) if r.state == "closed"), None)
         return [kpi_canvas(sprint_kpi(rows, cur), sprint_kpi(rows, prev) if prev is not None else None)]
+
+    @router.get("/api/flow/updated")
+    async def updated() -> list[dict[str, Any]]:
+        """When the data was last collected, for the dashboard header («Данные на ...»)."""
+        rows = await rows_sorted()
+        times = [r.computed_at for r in rows if r.computed_at is not None]
+        if not times:
+            return [{"text": "нет данных"}]
+        at = max(times).astimezone(timezone(timedelta(hours=3)))
+        return [{"text": at.strftime("%d.%m %H:%M МСК")}]
 
     @router.get("/api/flow/pipeline")
     async def pipeline(n: int = 12) -> list[dict[str, Any]]:

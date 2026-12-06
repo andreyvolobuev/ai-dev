@@ -27,6 +27,7 @@ from virtual_dev.adapters.task_tracker.jira_sprint_reports import (
 from virtual_dev.application.services import duty_metrics
 from virtual_dev.application.services.delivery_metrics import (
     BACKLOG_READY_JQL,
+    flow_times,
     BUGS_JQL,
     DEBT_JQL,
     backlog_depth,
@@ -408,6 +409,7 @@ class SprintMetricsCollector:
             # Closed: status at the close. Running: what would fly out if it closed now.
             at_punt = now if active else (_parse_jira_datetime(sprint_raw.get("completeDate")) or end_dt)
             out["punted"] = punted_by_status(metrics.issues, details, at=at_punt, jira_url=self._jira_url)
+            out["flow"] = flow_times(metrics.issues, details, start=start_dt, end=end_dt, now=now)
             out.update(self._chat_metrics(start_dt, end_dt, now))
         out["zero_sp_plan"] = zero_sp_plan(metrics.issues, details, self._jira_url)
         out["estimate"] = estimate_accuracy(metrics.issues, details, hours_per_sp=6.0, jira_url=self._jira_url)

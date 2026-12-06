@@ -262,3 +262,21 @@ def test_estimate_accuracy_small_tasks() -> None:
            "M": IssueDetail(key="M", worklogs=(Worklog(day="2026-12-01", hours=1),))}  # 2 SP in 1 h
     r = estimate_accuracy([_o("S", sp=0.5), _o("M", sp=2)], det, hours_per_sp=6, jira_url="j")
     assert r["accurate"] == 1 and r["list"][0]["key"] == "M"
+
+
+def test_flow_times() -> None:
+    from virtual_dev.application.services.delivery_metrics import flow_times
+
+    start = datetime(2026, 11, 30, 9, tzinfo=UTC)  # Monday
+    end = datetime(2026, 12, 12, 9, tzinfo=UTC)
+    d = IssueDetail(key="A", status="Done", created=datetime(2026, 11, 20, tzinfo=UTC), status_changes=(
+        ("2026-11-30T09:00:00.000+0000", "To Do", "In Progress"),
+        ("2026-12-02T09:00:00.000+0000", "In Progress", "In Review"),
+        ("2026-12-03T09:00:00.000+0000", "In Review", "Done"),
+    ))
+    b = IssueDetail(key="B", status="In Progress", created=datetime(2026, 11, 25, tzinfo=UTC),
+                    status_changes=(("2026-12-01T09:00:00.000+0000", "To Do", "In Progress"),))
+    r = flow_times([_o("A"), _o("B", outcome="not_done")], {"A": d, "B": b},
+                   start=start, end=end, now=datetime(2026, 12, 4, 9, tzinfo=UTC))
+    assert r["status_p85"]["Review"] == 1.0 and r["wip_per_person"] == 1.0
+    assert r["open_age_median"] is not None

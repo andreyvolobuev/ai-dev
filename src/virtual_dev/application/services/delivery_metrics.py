@@ -365,3 +365,60 @@ def estimate_accuracy(
         "no_hours": no_hours,
         "list": sorted(off, key=lambda x: -abs(x["ratio"] - 1)),
     }
+
+
+# ------------------------------------------------------------ flow: time in status, WIP, age
+FLOW_GROUPS = ("In Progress", "Review", "Test")
+
+
+def _p85(values: list[float]) -> float | None:
+    if not values:
+        return None
+    vs = sorted(values)
+    pos = 0.85 * (len(vs) - 1)
+    lo = int(pos)
+    hi = min(lo + 1, len(vs) - 1)
+    return round(vs[lo] + (vs[hi] - vs[lo]) * (pos - lo), 1)
+
+
+def flow_times(
+    outcomes: list[IssueOutcome], details: dict[str, IssueDetail], *,
+    start: datetime, end: datetime, now: datetime,
+) -> dict[str, Any]:
+    """Sprint issues: working days spent in In Progress / Review / Test inside the sprint
+    (P85 per group), work in progress per person at the end (now, while running), and
+    the median age of issues not closed by then (working days since creation)."""
+    upto = min(end, now)
+    spent: dict[str, list[float]] = {g: [] for g in FLOW_GROUPS}
+    wip: dict[str, int] = defaultdict(int)
+    people: set[str] = set()
+    ages: list[float] = []
+    for o in outcomes:
+        d = details.get(o.key)
+        if d is None or o.outcome == "removed":
+            continue
+        people.add(o.assignee or "-")
+        # Status timeline clipped to the sprint.
+        marks: list[tuple[datetime, str]] = [(start, status_at(d, start))]
+        for ts, _from, to in d.status_changes:
+            t = _parse(ts)
+            if t is not None and start < t < upto:
+                marks.append((t, to))
+        marks.append((upto, ""))
+        per: dict[str, float] = defaultdict(float)
+        for (t0, st), (t1, _next) in zip(marks, marks[1:], strict=False):
+            g = group_status(st)
+            if g in FLOW_GROUPS:
+                per[g] += _wd_between(t0, t1)
+        for g, v in per.items():
+            if v > 0:
+                spent[g].append(v)
+        if group_status(status_at(d, upto)) in FLOW_GROUPS:
+            wip[o.assignee or "-"] += 1
+        if o.outcome != "done" and d.created is not None:
+            ages.append(_wd_between(d.created, upto))
+    return {
+        "status_p85": {g: _p85(v) for g, v in spent.items()},
+        "wip_per_person": round(sum(wip.values()) / len(people), 1) if people else None,
+        "open_age_median": round(statistics.median(ages), 1) if ages else None,
+    }
