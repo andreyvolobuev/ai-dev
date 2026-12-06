@@ -146,6 +146,7 @@ def kpi_tiles(rows: list[dict[str, Any]], process: str = "") -> list[dict[str, A
     return [
         {"name": tile_name(r["metric"]), "value": r["num"],
          "unit": "percent" if r["unit"] == "%" else f"suffix: {r['unit']}",
+         "decimals": 0 if r["unit"] == "шт" else 1,
          "color": TILE_COLORS.get(r["status"], TILE_COLORS[None]), "status": r["status_text"]}
         for r in rows if not process or r["process"] == process
     ]
