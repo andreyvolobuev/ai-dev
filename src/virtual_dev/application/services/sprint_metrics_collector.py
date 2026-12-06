@@ -50,14 +50,19 @@ from virtual_dev.application.services.sprint_metrics import (
     MergeRequestInfo,
     compute_sprint_metrics,
 )
-from virtual_dev.application.services.sprint_metrics_extra import covered_until, enrich, work_days
+from virtual_dev.application.services.sprint_metrics_extra import (
+    covered_until,
+    enrich,
+    is_zero_sp_work,
+    work_days,
+)
 from virtual_dev.infrastructure.db.base import session_scope
 from virtual_dev.infrastructure.db.models import SprintMetricsRow
 
 _MSK = timezone(timedelta(hours=3))
 
 # Bump when the computation changes: closed sprints get recomputed once.
-METRICS_VERSION = 11
+METRICS_VERSION = 12
 
 _REPORT_BUCKETS = (
     "completedIssues",
@@ -399,6 +404,7 @@ class SprintMetricsCollector:
             at_punt = now if active else (_parse_jira_datetime(sprint_raw.get("completeDate")) or end_dt)
             out["punted"] = punted_by_status(metrics.issues, details, at=at_punt, jira_url=self._jira_url)
             out.update(self._chat_metrics(start_dt, end_dt, now))
+        out["zero_sp_plan"] = zero_sp_plan(metrics.issues, details, self._jira_url)
         if not active:
             prev = self._prev_process.get(sprint.id) or {}
             for key in SNAPSHOT_KEYS:
@@ -563,3 +569,17 @@ def _team_done_sp(developers: list[dict[str, Any]] | None) -> float:
         if d.get("assignee") == "*":
             return float(d.get("done_sp") or 0.0)
     return 0.0
+
+
+def zero_sp_plan(outcomes: list[Any], details: dict[str, Any], jira_url: str) -> dict[str, Any]:
+    """Analytics and QA (0 SP by agreement) taken at the start: how many closed, in tasks."""
+    planned = [o for o in outcomes if o.planned and details.get(o.key) is not None
+               and is_zero_sp_work(details[o.key].labels) and "dm-duty" not in details[o.key].labels]
+    done = [o for o in planned if o.outcome == "done"]
+    return {
+        "planned": len(planned),
+        "done": len(done),
+        "open_list": [{"key": o.key, "title": o.summary, "url": f"{jira_url}/browse/{o.key}",
+                       "assignee": o.assignee, "status": o.status}
+                      for o in planned if o.outcome != "done"],
+    }

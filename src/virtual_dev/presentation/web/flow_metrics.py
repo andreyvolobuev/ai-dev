@@ -184,6 +184,11 @@ def _nonconv(rv: dict[str, Any]) -> float | None:
     return round(100 - conv, 1) if conv is not None else None
 
 
+def _unestimated(t: dict[str, Any]) -> str:
+    n = t.get("planned_unestimated") or 0
+    return f". В плане {n} задач разработки без оценки: в SP их не видно" if n else ""
+
+
 def _goal_pct(t: dict[str, Any]) -> float | None:
     return _pct(t.get("goal_done_count"), t.get("goal_count")) if t.get("goal_count") else None
 
@@ -264,14 +269,26 @@ def sprint_kpi(rows: list[SprintMetricsRow], cur: SprintMetricsRow) -> list[dict
         open_plan = round((t.get("planned_sp") or 0) - (t.get("done_planned_sp") or 0), 1)
         row = _row("Планирование", f"Выполнение плана спринта {_short(cur.name)}", p["commitment_pct"],
                    "%", "80–100%", None,
-                   f"Спринт идёт: {left}из плана не закрыто {open_plan:g} SP. Итог будет после закрытия")
+                   f"Спринт идёт: {left}из плана не закрыто {open_plan:g} SP. Итог будет после закрытия"
+                   + _unestimated(t))
         row["status_text"] = "идёт"
         out.append(row)
     elif last is not None:
         v = pipeline_row(last)["commitment_pct"]
         out.append(_row("Планирование", f"Выполнение плана спринта {_short(last.name)}", v, "%", "80–100%",
                         _status(v, lambda x: 80 <= x <= 105, lambda x: x >= 65),
-                        "Главная метрика: SP закрытых задач из плана на старте / SP плана на старте"))
+                        "Главная метрика: SP закрытых задач из плана на старте / SP плана на старте"
+                        + _unestimated(_team(last))))
+    zp = proc.get("zero_sp_plan") or {}
+    if zp.get("planned"):
+        v = _pct(zp.get("done"), zp.get("planned"))
+        row = _row("Планирование", "Выполнение плана аналитики и QA", v, "%", "80–100%",
+                   None if cur.state == "active" else _status(v, lambda x: 80 <= x <= 105, lambda x: x >= 65),
+                   f"В задачах, не в SP: аналитика и QA оцениваются в 0 SP. Закрыто {zp.get('done')} "
+                   f"из {zp.get('planned')} взятых на старте")
+        if cur.state == "active":
+            row["status_text"] = "идёт"
+        out.append(row)
     hist = [pipeline_row(r)["commitment_pct"] for r in closed[-HISTORY:]]
     hist = [h for h in hist if h is not None]
     if len(hist) >= 3:
@@ -579,6 +596,7 @@ def build_router(factory: async_sessionmaker[AsyncSession]) -> APIRouter:
                 for u in unplanned if u.get("kind") == "dor"
             ],
             "external": proc.get("external") or [],
+            "zero_sp_open": (proc.get("zero_sp_plan") or {}).get("open_list") or [],
             "bugs": (proc.get("bugs") or {}).get("list") or [],
             "bugs_open": (proc.get("bugs") or {}).get("open_list") or [],
             "punted": (proc.get("punted") or {}).get("list") or [],

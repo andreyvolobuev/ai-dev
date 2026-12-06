@@ -278,6 +278,9 @@ def enrich(
             ))
 
         reasons = _dor_problems(detail, issue)
+        if issue.planned and "нет оценки" in reasons:
+            for dev in both(login):
+                dev.planned_unestimated += 1
         if reasons and issue.outcome != "removed":
             for dev in both(login):
                 dev.dor_violations += 1
@@ -351,9 +354,19 @@ def enrich(
     return items
 
 
+# Work estimated as 0 SP by agreement: analytics, QA, the duty shift.
+ZERO_SP_LABELS = ("analytics", "dm-qa", "dm-duty")
+
+
+def is_zero_sp_work(labels: tuple[str, ...] | list[str]) -> bool:
+    return any(lb in labels for lb in ZERO_SP_LABELS)
+
+
 def _dor_problems(detail: IssueDetail, issue: IssueOutcome) -> list[str]:
     problems: list[str] = []
     sp = issue.sp_initial if issue.sp_initial is not None else detail.story_points
+    if not sp and detail.issuetype != "Epic" and not is_zero_sp_work(detail.labels):
+        problems.append("нет оценки")
     if sp is not None and sp > MAX_SP:
         problems.append(f"оценка {sp:g} SP больше {MAX_SP:g}")
     kinds = [lb for lb in detail.labels if lb in _KIND_LABELS]

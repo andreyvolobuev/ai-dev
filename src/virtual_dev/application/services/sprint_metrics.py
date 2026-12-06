@@ -227,6 +227,7 @@ class DevMetrics:
     returns_count: int = 0  # review/testing -> In Progress
     added_unjustified: int = 0  # added mid-sprint without Blocker/Critical
     dor_violations: int = 0
+    planned_unestimated: int = 0  # planned dev tasks without SP: invisible in the SP plan
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

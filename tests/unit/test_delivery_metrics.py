@@ -192,3 +192,24 @@ def test_alert_stats_reaction_and_status() -> None:
     assert r["total"] == 3 and r["in_time"] == 1
     assert r["no_status"] == 2 and r["stale"] == 2
     assert duty_metrics.open_alerts(posts, bot_ids={"bot"}) == 2
+
+
+# ------------------------------------------------------------ 0 SP work
+def test_dor_flags_missing_estimate_except_analytics_and_qa() -> None:
+    from virtual_dev.application.services.sprint_metrics_extra import _dor_problems
+
+    dev = IssueDetail(key="DM-1", labels=("dmp-bus",), project="DM", epic="DM-9", components=("Rainbow",))
+    qa = IssueDetail(key="DM-2", labels=("dmp-bus", "dm-qa"), project="DM", epic="DM-9", components=("Rainbow",))
+    assert _dor_problems(dev, _o("DM-1", sp=0)) == ["нет оценки"]
+    assert _dor_problems(qa, _o("DM-2", sp=0)) == []
+    assert _dor_problems(dev, _o("DM-1", sp=2)) == []
+
+
+def test_zero_sp_plan_counts_tasks() -> None:
+    from virtual_dev.application.services.sprint_metrics_collector import zero_sp_plan
+
+    details = {k: IssueDetail(key=k, labels=lb) for k, lb in
+               {"A": ("analytics",), "Q": ("dm-qa",), "D": ("dmp-bus",), "X": ("dm-duty",)}.items()}
+    outs = [_o("A"), _o("Q", outcome="not_done"), _o("D"), _o("X")]
+    r = zero_sp_plan(outs, details, "j")
+    assert r["planned"] == 2 and r["done"] == 1 and r["open_list"][0]["key"] == "Q"
