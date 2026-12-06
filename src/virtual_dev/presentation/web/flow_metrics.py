@@ -188,7 +188,7 @@ def _goal_pct(t: dict[str, Any]) -> float | None:
 
 
 def _punted_sp(proc: dict[str, Any], group: str) -> float | None:
-    p = proc.get("punted")
+    p = proc.get("punted") if not proc.get("snapshot_at") else None  # running sprint: no punted yet
     if not p:
         return None
     return next((float(x["sp"]) for x in p.get("by_status") or [] if x.get("status") == group), 0.0)
@@ -205,7 +205,7 @@ def process_row(row: SprintMetricsRow) -> dict[str, Any]:
     alerts = proc.get("alerts") or {}
     return {
         "goal_pct": _goal_pct(t),
-        "punted_sp": (proc.get("punted") or {}).get("sp"),
+        "punted_sp": (proc.get("punted") or {}).get("sp") if row.state == "closed" else None,
         "punted_todo_sp": _punted_sp(proc, "To Do"),
         "punted_progress_sp": _punted_sp(proc, "In Progress"),
         "punted_review_sp": _punted_sp(proc, "Review"),
