@@ -24,7 +24,7 @@ from virtual_dev.adapters.task_tracker.jira_sprint_reports import (
     JiraSprintReportClient,
     to_sprint_ref,
 )
-from virtual_dev.application.services import duty_metrics, quarter_metrics
+from virtual_dev.application.services import duty_metrics
 from virtual_dev.application.services.delivery_metrics import (
     BACKLOG_READY_JQL,
     BUGS_JQL,
@@ -52,7 +52,7 @@ from virtual_dev.application.services.sprint_metrics import (
 )
 from virtual_dev.application.services.sprint_metrics_extra import covered_until, enrich, work_days
 from virtual_dev.infrastructure.db.base import session_scope
-from virtual_dev.infrastructure.db.models import QuarterMetricsRow, SprintMetricsRow
+from virtual_dev.infrastructure.db.models import SprintMetricsRow
 
 _MSK = timezone(timedelta(hours=3))
 
@@ -257,10 +257,6 @@ class SprintMetricsCollector:
             except Exception:
                 # One broken sprint must not block the rest; next tick retries.
                 logger.exception("sprint metrics: failed for sprint {}", sprint_raw.get("name"))
-        try:
-            await self._quarters()
-        except Exception:
-            logger.exception("sprint metrics: quarter block failed")
         return {"team_sprints": len(team), "computed": computed}
 
     def _now_msk(self) -> datetime:
@@ -499,32 +495,6 @@ class SprintMetricsCollector:
             out["alerts"]["unavailable"] = [x for x in c["unavailable"] if x in self._duty_channels]
             out["alerts"]["duty_started"] = self._duty_start is not None and end.date() > self._duty_start
         return out
-
-    # -- quarter -------------------------------------------------------------
-    async def _quarters(self) -> None:
-        """DM block of the current and the previous quarter."""
-        today = self._today or date.today()
-        cur = quarter_metrics.quarter_of(today)
-        ids = await asyncio.to_thread(self._client.field_ids_by_name, list(quarter_metrics.FIELDS.values()))
-        fids = {k: ids.get(v, "") for k, v in quarter_metrics.FIELDS.items()}
-        fields = ["summary", "status", *[v for v in fids.values() if v]]
-        for q in (quarter_metrics.shift(cur, -1), cur):
-            raw = await asyncio.to_thread(self._client.raw_search, quarter_metrics.jql(q), fields)
-            issues = [quarter_metrics.normalize(i, fids) for i in raw]
-            name = quarter_metrics.label(q)
-            # Plan = the «да» section of the quarter in structure 395 (SD Roadmap Challenge):
-            # SD Challenge Ok = да and Q in Dev Quarters. It does not change after the challenge.
-            plan = quarter_metrics.plan_from_issues(issues, q)
-            plan_at = datetime.now(UTC)
-            report = quarter_metrics.quarter_report(
-                issues, q, today=today, plan=plan, jira_url=self._jira_url,
-            )
-            row = QuarterMetricsRow(
-                quarter=name, report_json=report, plan_json=dict(plan or {}), plan_at=plan_at,
-                computed_at=datetime.now(UTC),
-            )
-            async with session_scope(self._session_factory) as session:
-                await session.merge(row)
 
     async def _reviews(self, mrs: list[MergeRequestInfo], now: datetime) -> dict[str, Any]:
         own = [m for m in mrs if m.repo.split("/")[0] in self._own_groups]

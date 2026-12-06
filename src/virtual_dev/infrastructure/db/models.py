@@ -538,18 +538,3 @@ class SprintMetricsRow(Base):
     version: Mapped[int] = mapped_column(Integer, default=0)
     computed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
 
-
-class QuarterMetricsRow(Base):
-    """DM block of the quarter results, one row per quarter («2026 Q4»).
-
-    ``plan_json`` is the quarter plan ({PLN key: DM SP}) as of ``plan_at``:
-    the «да» section of the quarter in structure 395.
-    """
-
-    __tablename__ = "quarter_metrics"
-
-    quarter: Mapped[str] = mapped_column(String(16), primary_key=True)
-    report_json: Mapped[dict[str, object]] = mapped_column(JSON, default=dict)
-    plan_json: Mapped[dict[str, object]] = mapped_column(JSON, default=dict)
-    plan_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    computed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)

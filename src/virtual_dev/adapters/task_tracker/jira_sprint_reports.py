@@ -134,25 +134,6 @@ class JiraSprintReportClient:
                 break
         return out
 
-    def field_ids_by_name(self, names: list[str]) -> dict[str, str]:
-        """Field name -> id (first match) for the given names."""
-        want = set(names)
-        out: dict[str, str] = {}
-        for f in self._get("/rest/api/2/field"):
-            n = str(f.get("name") or "")
-            if n in want and n not in out:
-                out[n] = str(f["id"])
-        return out
-
-    def attachments(self, key: str) -> list[dict[str, Any]]:
-        data = self._get(f"/rest/api/2/issue/{key}", {"fields": "attachment"})
-        return list(((data.get("fields") or {}).get("attachment")) or [])
-
-    def download(self, url: str) -> bytes:
-        resp = self._session.get(url, timeout=_TIMEOUT)
-        resp.raise_for_status()
-        return resp.content
-
     def count(self, jql: str) -> int:
         data = self._get("/rest/api/2/search", {
             "jql": jql, "maxResults": 0, "fields": "key", "validateQuery": "false",

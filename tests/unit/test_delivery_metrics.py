@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import UTC, date, datetime, timedelta, timezone
 
-from virtual_dev.application.services import duty_metrics, quarter_metrics
+from virtual_dev.application.services import duty_metrics
 from virtual_dev.application.services.delivery_metrics import (
     backlog_depth,
     bugs,
@@ -192,56 +192,3 @@ def test_alert_stats_reaction_and_status() -> None:
     assert r["total"] == 3 and r["in_time"] == 1
     assert r["no_status"] == 2 and r["stale"] == 2
     assert duty_metrics.open_alerts(posts, bot_ids={"bot"}) == 2
-
-
-# ------------------------------------------------------------ quarter
-def _pln(key: str, *, status: str = "Development", sp: float = 2, sprints: tuple[str, ...] = ("10.26 DM",),
-         quarters: tuple[str, ...] = ("2026 Q4",), sd_status: str = "", teams_done: tuple[str, ...] = (),
-         title: str = "t") -> dict:
-    return {"key": key, "title": title, "status": status, "sp": sp, "sprints": list(sprints),
-            "quarters": list(quarters), "sd_status": sd_status, "teams_done": list(teams_done)}
-
-
-def test_quarter_report_partition_and_rates() -> None:
-    q = (2026, 4)
-    issues = [
-        _pln("PLN-1", status="Done", sp=5),
-        _pln("PLN-2", sd_status="done", sp=3),
-        _pln("PLN-3", status="Testing", sp=2),
-        _pln("PLN-4", sp=4, quarters=("2026 Q4", "2027 Q1")),  # planned multi-quarter
-        _pln("PLN-5", status="Backlog", sp=1, sprints=()),  # no work in Q
-        _pln("PLN-6", sp=2, sprints=("11.26 Fiji",), quarters=("2026 Q3", "2026 Q4")),  # leftover
-        _pln("PLN-7", status="Development", sp=0, title="Капасити команд SD Q4 2026"),
-    ]
-    r = quarter_metrics.quarter_report(issues, q, today=date(2026, 12, 6), plan={"PLN-1": 5, "PLN-2": 2,
-                                                                                  "PLN-9": 3})
-    assert r["base"] == {"count": 5, "sp": 16.0}
-    assert r["commitment"] == {"count": 4, "sp": 12.0}
-    rows = {x["row"]: x for x in r["partition"]}
-    assert rows["Выпущено на бой"]["sp"] == 5 and rows["В разработке"]["count"] == 2
-    assert r["shipped_dm_pct"] == 50.0
-    assert r["throughput_count_pct"] == 50.0 and r["rdr_pct"] == 50.0
-    assert r["not_started_q"]["count"] == 1
-    p = r["plan"]
-    assert p["dropped"]["keys"] == ["PLN-9"] and p["leftover"]["count"] == 1 and p["added"]["count"] == 2
-    # 10 plan - 3 dropped + 2 leftover + 6 added = 15; base 16 -> +1 estimate change
-    assert p["estimate_change_sp"] == 1.0
-
-
-def test_quarter_slips_after_close() -> None:
-    q = (2026, 3)
-    issues = [
-        _pln("PLN-1", title="😐 a", status="Done", sprints=("09.26 DM", "10.26 DM"), quarters=("2026 Q3",)),
-        _pln("PLN-2", title="😐 b", sprints=("09.26 DM", "10.26 DM", "11.26 DM"), quarters=("2026 Q3",)),
-        _pln("PLN-3", title="😐 c", status="Done", sprints=("09.26 DM",), quarters=("2026 Q3",)),
-    ]
-    r = quarter_metrics.quarter_report(issues, q, today=date(2026, 12, 6))
-    assert r["slip_mild"]["count"] == 1 and r["slip_strong"]["count"] == 1
-    assert r["plan"] is None
-
-
-def test_quarter_helpers() -> None:
-    assert quarter_metrics.months((2027, 1)) == ["01.27", "02.27", "03.27"]
-    assert quarter_metrics.shift((2026, 4), 1) == (2027, 1)
-    assert quarter_metrics.parse_label("2026 Q4") == (2026, 4)
-    assert '"2027 Q1"' in quarter_metrics.jql((2026, 4))

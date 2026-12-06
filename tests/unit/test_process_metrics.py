@@ -224,15 +224,9 @@ class _FakeClient:
         return 3
 
     def raw_search(self, jql, fields, max_issues=5000):
-        if "PLN" in jql:
-            return [{"key": "PLN-1", "fields": {"summary": "x", "status": {"name": "Done"},
-                                                "cf_sp": 5, "cf_sprint": [{"value": "10.26 DM"}],
-                                                "cf_q": [{"value": "2026 Q4"}]}}]
         return [{"key": "DM-1", "fields": {"labels": ["dmp-tech"], "created": "2026-06-01T00:00:00.000+0000",
                                            "resolutiondate": None}}]
 
-    def field_ids_by_name(self, names):
-        return {"SD DM Dev": "cf_sp", "SD Sprint": "cf_sprint", "Dev Quarters": "cf_q"}
 
 
 async def test_flow_api(session_factory) -> None:
@@ -269,11 +263,6 @@ async def test_flow_api(session_factory) -> None:
     assert {g["chart"] for g in groups} == {"Обещание"} and groups[1]["value"] == 3.0
     assert groups[1]["name"] == "Закрыто всего, задач"
     assert kpi["Открытый техдолг (dmp-tech)"]["value"] == "1 шт"
-    quarter = http.get("/api/flow/quarter").json()
-    assert quarter[0]["line"] == "Квартал" and quarter[0]["q0"] == "2026 Q4"
-    base = next(r for r in quarter if r["line"] == "= база работ Q")
-    assert base["q0"] == "1 → 5 SP"
-    assert http.get("/api/flow/quarter/list").json()[0]["key"] == "PLN-1"
 
     norm = http.get("/api/flow/people/norm").json()
     assert norm[0]["assignee"] == "alice" and norm[0]["tasks"] == 3.0

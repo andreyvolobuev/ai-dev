@@ -7,7 +7,6 @@ only. How to read them: Confluence, DM › Про команду › Согла�
 * ``/api/flow/pipeline`` — promise, scope, volume and time per sprint.
 * ``/api/flow/process/trend`` — review, retro and balance per sprint.
 * ``/api/flow/list?kind=...`` — the issues/MRs behind a red light.
-* ``/api/flow/quarter`` — DM block of the quarter results, quarters as columns.
 * ``/api/flow/people/norm`` — what each person usually closes and logs.
 * ``/api/flow/people/transparency`` — time each person spent off the board.
 * ``/api/flow/people/signals`` — who deviates from their own norm.
@@ -27,7 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from virtual_dev.application.services.sprint_metrics import TEAM_LOGIN, UNASSIGNED_LOGIN
 from virtual_dev.application.services.sprint_metrics_extra import work_days
 from virtual_dev.infrastructure.db.base import session_scope
-from virtual_dev.infrastructure.db.models import QuarterMetricsRow, SprintMetricsRow
+from virtual_dev.infrastructure.db.models import SprintMetricsRow
 
 HOURS_PER_SP = 6.0
 HISTORY = 6  # closed sprints that make a "usual" value
@@ -491,71 +490,6 @@ TREND_SERIES: list[tuple[str, str, str, str, str]] = [
 ]
 
 
-def _cs(x: dict[str, Any] | None, base_sp: float | None = None) -> str:
-    """«5 → 23.5 SP (12.0%)» like the SD quarter report."""
-    if not x:
-        return "-"
-    text = f"{x.get('count')} → {float(x.get('sp') or 0):g} SP"
-    if base_sp:
-        text += f" ({100.0 * float(x.get('sp') or 0) / base_sp:.1f}%)"
-    return text
-
-
-def quarter_table(reports: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Rows of the DM quarter block; columns q0, q1, ... = quarters newest first."""
-    if not reports:
-        return []
-
-    def base_sp(r: dict[str, Any]) -> float | None:
-        return _num((r.get("base") or {}).get("sp"))
-
-    def plan(r: dict[str, Any], key: str) -> str:
-        p = r.get("plan")
-        if not p:
-            return "нет плана"
-        if key == "estimate_change_sp":
-            return f"{p.get(key):+g} SP"
-        return _cs(p.get(key))
-
-    lines: list[tuple[str, str, Callable[[dict[str, Any]], str]]] = [
-        ("Баланс", "План Q", lambda r: plan(r, "plan")),
-        ("Баланс", "− вылетело", lambda r: plan(r, "dropped")),
-        ("Баланс", "+ доделки с прошлых Q", lambda r: plan(r, "leftover")),
-        ("Баланс", "+ влетело после челленджа", lambda r: plan(r, "added")),
-        ("Баланс", "+ уточнение оценок", lambda r: plan(r, "estimate_change_sp")),
-        ("Баланс", "= база работ Q", lambda r: _cs(r.get("base"))),
-    ]
-    for i, title in enumerate(
-        ("Выпущено на бой", "Готово на стороне DM, ждёт других команд", "В тестировании", "В разработке",
-         "Не начато")
-    ):
-        lines.append(("Партиция", title, lambda r, i=i: _cs((r.get("partition") or [{}] * 5)[i], base_sp(r))))
-    lines += [
-        ("Срезы", "Влетели внепланово", lambda r: _cs((r.get("plan") or {}).get("added"), base_sp(r))
-         if r.get("plan") else "нет плана"),
-        ("Срезы", "Не начато / перенесли на другой Q", lambda r: _cs(r.get("not_started_q"))),
-        ("Срезы", "Съехало незначительно (😐)", lambda r: _cs(r.get("slip_mild"), base_sp(r))
-         if r.get("closed") else f"квартал идёт, с 😐: {r.get('slip_marked')}"),
-        ("Срезы", "Съехало сильно (😐)", lambda r: _cs(r.get("slip_strong"), base_sp(r))
-         if r.get("closed") else "квартал идёт"),
-        ("Срезы", "Плановые многоквартальные", lambda r: _cs(r.get("multi"))),
-        ("Проценты", "Выпуск на стороне DM", lambda r: _fmt(r.get("shipped_dm_pct"), "%")),
-        ("Проценты", "Throughput по SP (от обязательства)", lambda r: _fmt(r.get("throughput_sp_pct"), "%")),
-        ("Проценты", "Throughput по числу PLN", lambda r: _fmt(r.get("throughput_count_pct"), "%")),
-        ("Проценты", "Roadmap Delivery Rate", lambda r: _fmt(r.get("rdr_pct"), "%")),
-        ("Проценты", "Scope Change Rate", lambda r: _fmt((r.get("plan") or {}).get("scope_change_pct"), "%")
-         if r.get("plan") else "нет плана"),
-    ]
-    out = []
-    for block, title, fn in lines:
-        row: dict[str, Any] = {"block": block, "line": title}
-        for k, r in enumerate(reports):
-            row[f"q{k}"] = fn(r)
-        out.append(row)
-    out.insert(0, {"block": "", "line": "Квартал", **{f"q{k}": r.get("quarter") for k, r in enumerate(reports)}})
-    return out
-
-
 # ------------------------------------------------------------------ router
 def build_router(factory: async_sessionmaker[AsyncSession]) -> APIRouter:
     router = APIRouter()
@@ -655,25 +589,6 @@ def build_router(factory: async_sessionmaker[AsyncSession]) -> APIRouter:
         if kind not in sources:
             raise HTTPException(status_code=400, detail=f"kind: {', '.join(sources)}")
         return sources[kind]
-
-    # ------------------------------------------------------------ quarter
-    @router.get("/api/flow/quarter")
-    async def quarter(n: int = 4) -> list[dict[str, Any]]:
-        """DM block of «Внутренние итоги»: one row per line, one column per quarter (newest first)."""
-        async with session_scope(factory) as session:
-            qrows = list((await session.execute(select(QuarterMetricsRow))).scalars().all())
-        qrows.sort(key=lambda r: r.quarter, reverse=True)
-        return quarter_table([r.report_json or {} for r in qrows[:n]])
-
-    @router.get("/api/flow/quarter/list")
-    async def quarter_list(quarter: str = "") -> list[dict[str, Any]]:
-        async with session_scope(factory) as session:
-            qrows = list((await session.execute(select(QuarterMetricsRow))).scalars().all())
-        if not qrows:
-            return []
-        qrows.sort(key=lambda r: r.quarter)
-        row = next((r for r in qrows if r.quarter == quarter), qrows[-1])
-        return list((row.report_json or {}).get("list") or [])
 
     # ------------------------------------------------------------ people
     @router.get("/api/flow/people/norm")
