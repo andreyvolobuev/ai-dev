@@ -306,11 +306,11 @@ def review_from_notes(base: ReviewInfo, discussions: list[dict[str, Any]]) -> Re
             base.comments_by[who] = base.comments_by.get(who, 0) + 1
             if at is not None and at >= CONVENTION_SINCE:
                 base.comments += 1
-                base.judged_by[who] = base.judged_by.get(who, 0) + 1
+                if is_convention(body):  # blocking share is taken from prefixed comments only
+                    base.comments_convention += 1
+                    base.judged_by[who] = base.judged_by.get(who, 0) + 1
                 if is_blocking(body):
                     base.blocking_by[who] = base.blocking_by.get(who, 0) + 1
-                if is_convention(body):
-                    base.comments_convention += 1
             if is_blocking(body):
                 base.blocking += 1
                 if note.get("resolved"):
