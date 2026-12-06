@@ -256,12 +256,12 @@ async def test_flow_api(session_factory) -> None:
     assert http.get("/api/flow/list", params={"kind": "mr_no_task"}).json() == []
     assert http.get("/api/flow/process/trend").status_code == 200
     med = {m["metric"]: m for m in http.get("/api/flow/medians").json()}
-    assert med["Закрыто всего"]["median"] == "3 задач" and med["Закрыто всего"]["last"] == "5 задач"
+    assert med["Закрыто всего"]["median"] == "6 SP" and med["Закрыто всего"]["last"] == "10 SP"
     assert med["Закрыто всего"]["last_sprint"] == "26 Q4 S5"
 
     groups = http.get("/api/flow/medians", params={"chart": "Обещание"}).json()
-    assert {g["chart"] for g in groups} == {"Обещание"} and groups[1]["value"] == 3.0
-    assert groups[1]["name"] == "Закрыто всего, задач"
+    assert {g["chart"] for g in groups} == {"Обещание"} and groups[2]["value"] == 6.0
+    assert groups[2]["name"] == "Закрыто всего, SP"
     assert kpi["Открытый техдолг (dmp-tech)"]["value"] == "1 шт"
 
     norm = http.get("/api/flow/people/norm").json()

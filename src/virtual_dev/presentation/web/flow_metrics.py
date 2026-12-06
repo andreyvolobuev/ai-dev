@@ -136,7 +136,9 @@ def pipeline_row(row: SprintMetricsRow, typical_sp: float | None = None) -> dict
         "planned_count": t.get("planned_count"),
         "done_count": t.get("done_count"),
         "done_planned_count": t.get("done_planned_count"),
-        "commitment_pct": _pct(t.get("done_planned_count"), t.get("planned_count")),
+        # In SP, not tasks: tasks differ in size, a story point does not.
+        "done_planned_sp": t.get("done_planned_sp"),
+        "commitment_pct": _pct(t.get("done_planned_sp"), t.get("planned_sp")),
         "added_count": t.get("added_count"),
         "scope_violations": sum(1 for s in scope if not s.get("ok")),
         "removed_count": t.get("removed_count"),
@@ -259,17 +261,17 @@ def sprint_kpi(rows: list[SprintMetricsRow], cur: SprintMetricsRow) -> list[dict
 
     # -- planning: the sprint promise -----------------------------------
     if cur.state == "active":
-        open_plan = (t.get("planned_count") or 0) - (t.get("done_planned_count") or 0)
+        open_plan = round((t.get("planned_sp") or 0) - (t.get("done_planned_sp") or 0), 1)
         row = _row("Планирование", f"Выполнение плана спринта {_short(cur.name)}", p["commitment_pct"],
                    "%", "80–100%", None,
-                   f"Спринт идёт: {left}из плана открыто {open_plan} задач. Итог будет после закрытия")
+                   f"Спринт идёт: {left}из плана не закрыто {open_plan:g} SP. Итог будет после закрытия")
         row["status_text"] = "идёт"
         out.append(row)
     elif last is not None:
         v = pipeline_row(last)["commitment_pct"]
         out.append(_row("Планирование", f"Выполнение плана спринта {_short(last.name)}", v, "%", "80–100%",
                         _status(v, lambda x: 80 <= x <= 105, lambda x: x >= 65),
-                        "Главная метрика: закрыто задач из плана на старте / задач в плане на старте"))
+                        "Главная метрика: SP закрытых задач из плана на старте / SP плана на старте"))
     hist = [pipeline_row(r)["commitment_pct"] for r in closed[-HISTORY:]]
     hist = [h for h in hist if h is not None]
     if len(hist) >= 3:
@@ -445,15 +447,14 @@ def sprint_kpi(rows: list[SprintMetricsRow], cur: SprintMetricsRow) -> list[dict
 
 # (chart, series, source: p = pipeline / t = process trend, field, unit)
 TREND_SERIES: list[tuple[str, str, str, str, str]] = [
-    ("Обещание", "План на старте", "p", "planned_count", "задач"),
-    ("Обещание", "Закрыто всего", "p", "done_count", "задач"),
-    ("Обещание", "Закрыто из плана", "p", "done_planned_count", "задач"),
+    ("Обещание", "Обычно закрываем", "p", "typical_sp", "SP"),
+    ("Обещание", "План на старте", "p", "planned_sp", "SP"),
+    ("Обещание", "Закрыто всего", "p", "done_sp", "SP"),
+    ("Обещание", "Закрыто из плана", "p", "done_planned_sp", "SP"),
     ("Выполнение", "Выполнение плана", "p", "commitment_pct", "%"),
     ("Влёты", "Влетело", "p", "added_count", "задач"),
     ("Влёты", "В обход правила", "p", "scope_violations", "задач"),
     ("Влёты", "Убрали из спринта", "p", "removed_count", "задач"),
-    ("Объём", "План, SP", "p", "planned_sp", "SP"),
-    ("Объём", "Закрыто, SP", "p", "done_sp", "SP"),
     ("Время", "Списано", "p", "logged_hours", "ч"),
     ("Время", "Мимо доски", "p", "invisible_hours", "ч"),
     ("Время", "Видно времени", "p", "visible_pct", "%"),
