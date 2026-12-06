@@ -61,6 +61,7 @@ class GitlabActivityClient:
                         url=str(m.get("web_url") or ""),
                         merged_at=str(m.get("merged_at") or ""),
                         project_id=int(m.get("project_id") or 0),
+                        draft=bool(m.get("draft") or m.get("work_in_progress")),
                     ))
                 if len(items) < 100:
                     break

@@ -7,6 +7,7 @@ only. How to read them: Confluence, DM › Про команду › Согла�
 * ``/api/flow/pipeline`` — promise, scope, volume and time per sprint.
 * ``/api/flow/process/trend`` — review, retro and balance per sprint.
 * ``/api/flow/list?kind=...`` — the issues/MRs behind a red light.
+* ``/api/flow/quarter`` — DM block of the quarter results, quarters as columns.
 * ``/api/flow/people/norm`` — what each person usually closes and logs.
 * ``/api/flow/people/transparency`` — time each person spent off the board.
 * ``/api/flow/people/signals`` — who deviates from their own norm.
@@ -26,7 +27,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from virtual_dev.application.services.sprint_metrics import TEAM_LOGIN, UNASSIGNED_LOGIN
 from virtual_dev.application.services.sprint_metrics_extra import work_days
 from virtual_dev.infrastructure.db.base import session_scope
-from virtual_dev.infrastructure.db.models import SprintMetricsRow
+from virtual_dev.infrastructure.db.models import QuarterMetricsRow, SprintMetricsRow
 
 HOURS_PER_SP = 6.0
 HISTORY = 6  # closed sprints that make a "usual" value
@@ -182,12 +183,47 @@ def _nonconv(rv: dict[str, Any]) -> float | None:
     return round(100 - conv, 1) if conv is not None else None
 
 
+def _goal_pct(t: dict[str, Any]) -> float | None:
+    return _pct(t.get("goal_done_count"), t.get("goal_count")) if t.get("goal_count") else None
+
+
+def _punted_sp(proc: dict[str, Any], group: str) -> float | None:
+    p = proc.get("punted")
+    if not p:
+        return None
+    return next((float(x["sp"]) for x in p.get("by_status") or [] if x.get("status") == group), 0.0)
+
+
 def process_row(row: SprintMetricsRow) -> dict[str, Any]:
     t = _team(row)
     proc = row.process_json or {}
     rv = proc.get("review") or {}
     retro = proc.get("retro") or {}
+    urgent = proc.get("urgent") or {}
+    debt = proc.get("debt") or {}
+    req = proc.get("requests") or {}
+    alerts = proc.get("alerts") or {}
     return {
+        "goal_pct": _goal_pct(t),
+        "punted_sp": (proc.get("punted") or {}).get("sp"),
+        "punted_todo_sp": _punted_sp(proc, "To Do"),
+        "punted_progress_sp": _punted_sp(proc, "In Progress"),
+        "punted_review_sp": _punted_sp(proc, "Review"),
+        "punted_test_sp": _punted_sp(proc, "Test"),
+        "evenness_pct": (proc.get("evenness") or {}).get("max_pct"),
+        "urgent_created": urgent.get("created"),
+        "urgent_closed": urgent.get("closed"),
+        "urgent_fix_wd": urgent.get("fix_wd_median"),
+        "backlog_depth": (proc.get("backlog") or {}).get("depth"),
+        "tech_open": debt.get("tech_open"),
+        "sup_open": debt.get("sup_open"),
+        "tech_age": debt.get("tech_age_median"),
+        "requests_in_time_pct": req.get("in_time_pct"),
+        "requests_wh": req.get("first_answer_wh_median"),
+        "requests_total": req.get("total"),
+        "alerts_per_week": alerts.get("per_week"),
+        "alerts_in_time_pct": alerts.get("in_time_pct"),
+        "alerts_no_status": alerts.get("no_status"),
         "sprint": _short(row.name),
         "state": row.state,
         "first_response_p75": rv.get("first_response_p75"),
@@ -245,17 +281,52 @@ def sprint_kpi(rows: list[SprintMetricsRow], cur: SprintMetricsRow) -> list[dict
                     _status(p["load_pct"], lambda x: x <= 110, lambda x: x <= 130),
                     f"В плане {p['planned_sp']} SP, обычно закрываем {p['typical_sp']} SP (медиана 6 спринтов). "
                     "Больше 100% = взяли больше, чем успеваем"))
+    goal_src = cur if cur.state == "closed" or last is None else last
+    gt = _team(goal_src)
+    if gt.get("goal_count"):
+        v = _goal_pct(gt)
+        out.append(_row("Планирование", f"Цели спринта {_short(goal_src.name)} закрыты", v, "%", "100%",
+                        _status(v, lambda x: x >= 100, lambda x: x >= 50),
+                        f"Задачи с sprint-goal: закрыто {gt.get('goal_done_count')} из {gt.get('goal_count')}"))
+    else:
+        out.append(_row("Планирование", f"Цели спринта {_short(goal_src.name)} закрыты", None, "%", "100%", None,
+                        "В спринте нет задач с меткой sprint-goal"))
+    bl = proc.get("backlog") or {}
+    if bl:
+        out.append(_row("Планирование", "Глубина бэклога", bl.get("depth"), "спр.", "от 1",
+                        _status(bl.get("depth"), lambda x: x >= 1, lambda x: x >= 0.5),
+                        f"Оценённые задачи вне текущего спринта: {bl.get('ready_sp')} SP "
+                        f"({bl.get('ready_count')} задач) / средняя velocity 3 спринтов {bl.get('velocity_avg3')} SP"))
     out.append(_row("Планирование", "Доля SP бизнес-задач (dmp-bus)", t.get("bus_pct"), "%", "50% ±10",
                     _status(t.get("bus_pct"), lambda x: 40 <= x <= 60, lambda x: 30 <= x <= 70),
                     f"Правило 50/30/20: мало bus = квартальные обещания бизнесу отстают. "
                     f"tech {t.get('tech_pct')}%, sup {t.get('sup_pct')}%"))
     # -- running the sprint -----------------------------------------------
-    out.append(_row("Ведение спринта", "Влёты в спринт не по правилу ускоренного флоу",
+    out.append(_row("Ведение спринта", "Влёты в спринт не по правилу",
                     p["scope_violations"], "шт", "0", _zero(p["scope_violations"]),
-                    "Добавлены после старта без Blocker/Critical, dmp-sup, треда или не руководителем/техлидом"))
+                    "Добавлены после старта без Blocker/Critical или без метки dm-tl-approved "
+                    "от тимлида/техлида. Не считаются dm-qa и analytics. Список внизу"))
     out.append(_row("Ведение спринта", "Задачи в работе без движения > 3 раб. дн.", len(proc.get("stale") or []),
                     "шт", "0", _status(len(proc.get("stale") or []), lambda x: x == 0, lambda x: x <= 3),
                     "In Progress / In Review / Testing без смены статуса и списания времени. Список внизу"))
+    ev = proc.get("evenness") or {}
+    if ev.get("max_pct") is not None:
+        day = ev.get("max_day") or ""
+        out.append(_row("Ведение спринта", "Максимум SP, закрытых за один день", ev.get("max_pct"), "%",
+                        "до 10%", _status(ev.get("max_pct"), lambda x: x <= 10, lambda x: x <= 20),
+                        f"От SP плана на старте. Пик {day[8:10]}.{day[5:7]}; дней выше 10%: "
+                        f"{ev.get('over_norm_days')}. Высокий пик = закрываем пачкой в конце" if day else
+                        "Пока ничего не закрыто"))
+    punt_src = cur if cur.state == "closed" else last
+    if punt_src is not None and (punt_src.process_json or {}).get("punted") is not None:
+        pp = (punt_src.process_json or {})["punted"]
+        planned_sp = _num(_team(punt_src).get("planned_sp"))
+        v = _pct(pp.get("sp"), planned_sp)
+        parts = ", ".join(f"{x['status']} {x['sp']:g} SP" for x in pp.get("by_status") or []) or "нет"
+        out.append(_row("Ведение спринта", f"Вылеты из спринта {_short(punt_src.name)}", v, "%", "до 20%",
+                        _status(v, lambda x: x <= 20, lambda x: x <= 35),
+                        f"Были в плане, не закрылись: {pp.get('count')} задач, {pp.get('sp')} SP. "
+                        f"Статус на конец спринта: {parts}"))
     # -- daily ------------------------------------------------------------
     out.append(_row("Дейли", "Время, списанное в Jira, от доступного", p["visible_pct"], "%", "от 80%",
                     visibility_status(p["visible_pct"], p["covered_days"]),
@@ -292,6 +363,57 @@ def sprint_kpi(rows: list[SprintMetricsRow], cur: SprintMetricsRow) -> list[dict
                     "Blocking закрыл не его автор или MR смержен с открытым blocking"))
     out.append(_row("Код-ревью", "MR без задачи в названии или ветке", t.get("mr_no_task"), "шт", "0",
                     _zero(t.get("mr_no_task")), "Правило: каждый MR привязан к своей задаче DM/BOTS. Список внизу"))
+    # -- production and duty ------------------------------------------------
+    past = [process_row(r) for r in [x for x in closed if x is not cur][-HISTORY:]]
+
+    def usual(key: str) -> float | None:
+        return _median([v for v in (_num(x.get(key)) for x in past) if v is not None])
+
+    def not_above_usual(v: Any, key: str) -> int | None:
+        u = usual(key)
+        if _num(v) is None or u is None:
+            return None
+        return _status(v, lambda x: x <= u, lambda x: x <= u * 1.5 + 1)
+
+    urg = proc.get("urgent") or {}
+    if urg:
+        out.append(_row("Эксплуатация", "Срочные баги и саппорт на проде", urg.get("created"), "шт",
+                        "не выше обычного", not_above_usual(urg.get("created"), "urgent_created"),
+                        f"Blocker/Critical с типом «Ошибка» или dmp-sup, созданы в спринте. Обычно "
+                        f"{usual('urgent_created')}. Закрыто {urg.get('closed')} ({urg.get('closed_sp')} SP), "
+                        f"чинили медианно {urg.get('fix_wd_median')} раб. дн., открыто сейчас {urg.get('open')}"))
+    req = proc.get("requests") or {}
+    if req:
+        out.append(_row("Обращения", "Обращения в team-data-mining взяты за 4 раб. ч", req.get("in_time_pct"), "%",
+                        "от 95%", _status(req.get("in_time_pct"), lambda x: x >= 95, lambda x: x >= 80),
+                        f"Всего {req.get('total')} от людей вне команды. Первый ответ команды медианно "
+                        f"{req.get('first_answer_wh_median')} раб. ч; без ответа {req.get('total', 0) - req.get('answered', 0)}; "
+                        f"с задачей в Jira {req.get('with_task_pct')}%"))
+    al = proc.get("alerts") or {}
+    if al:
+        miss = al.get("unavailable") or []
+        out.append(_row("Дежурство", "Алерты и обращения @dm-help с реакцией в срок", al.get("in_time_pct"), "%",
+                        "от 95%", _status(al.get("in_time_pct"), lambda x: x >= 95, lambda x: x >= 80),
+                        f"Реакция человека за 4 раб. ч (пришёл вне рабочего времени - за 2 раб. ч утра). "
+                        f"Всего {al.get('total')}, медиана реакции {al.get('reaction_wh_median')} раб. ч"
+                        + (f". Нет доступа к: {', '.join(miss)}" if miss else "")))
+        out.append(_row("Дежурство", "Алерты без статуса ✅ или 🏗", al.get("no_status"), "шт", "0",
+                        _zero(al.get("no_status")),
+                        f"Из них старше 7 дней и без задачи: {al.get('stale')}. Список внизу"))
+        out.append(_row("Дежурство", "Алертов в неделю", al.get("per_week"), "шт", "снижается",
+                        not_above_usual(al.get("per_week"), "alerts_per_week"),
+                        f"Шум в каналах дежурного. Обычно {usual('alerts_per_week')}. По каналам: "
+                        + ", ".join(f"{k} {v}" for k, v in (al.get("per_channel") or {}).items())))
+    if proc.get("krus_open") is not None:
+        out.append(_row("Дежурство", "Открыто в krusenstern-prod-alerts", proc.get("krus_open"), "шт", "0",
+                        _zero(proc.get("krus_open")),
+                        "Алерты за 60 дней без ✅ или 🏗. Цель процесса - пустой канал"))
+    debt = proc.get("debt") or {}
+    if debt:
+        for kind, title in (("tech", "Открытый техдолг (dmp-tech)"), ("sup", "Открытый саппорт (dmp-sup)")):
+            out.append(_row("Бэклог", title, debt.get(f"{kind}_open"), "шт", "не растёт",
+                            not_above_usual(debt.get(f"{kind}_open"), f"{kind}_open"),
+                            f"Обычно {usual(f'{kind}_open')}. Медианный возраст {debt.get(f'{kind}_age_median')} дн."))
     # -- retro --------------------------------------------------------------
     if retro:
         med = retro.get("closed_sprints_median")
@@ -328,7 +450,89 @@ TREND_SERIES: list[tuple[str, str, str, str, str]] = [
     ("Баланс", "bus", "t", "bus_pct", "%"),
     ("Баланс", "tech", "t", "tech_pct", "%"),
     ("Баланс", "sup", "t", "sup_pct", "%"),
+    ("Цели спринта", "Закрыто целей", "t", "goal_pct", "%"),
+    ("Вылеты", "To Do", "t", "punted_todo_sp", "SP"),
+    ("Вылеты", "In Progress", "t", "punted_progress_sp", "SP"),
+    ("Вылеты", "Review", "t", "punted_review_sp", "SP"),
+    ("Вылеты", "Test", "t", "punted_test_sp", "SP"),
+    ("Равномерность", "Пик дня", "t", "evenness_pct", "%"),
+    ("Прод", "Срочных создано", "t", "urgent_created", "шт"),
+    ("Прод", "Срочных закрыто", "t", "urgent_closed", "шт"),
+    ("Прод", "Починка, медиана", "t", "urgent_fix_wd", "дн."),
+    ("Бэклог", "Глубина", "t", "backlog_depth", "спр."),
+    ("Бэклог", "Техдолг", "t", "tech_open", "шт"),
+    ("Бэклог", "Саппорт", "t", "sup_open", "шт"),
+    ("Обращения", "Взяты в срок", "t", "requests_in_time_pct", "%"),
+    ("Обращения", "Первый ответ", "t", "requests_wh", "ч"),
+    ("Дежурство", "Алертов в неделю", "t", "alerts_per_week", "шт"),
+    ("Дежурство", "Реакция в срок", "t", "alerts_in_time_pct", "%"),
+    ("Дежурство", "Без статуса", "t", "alerts_no_status", "шт"),
 ]
+
+
+def _cs(x: dict[str, Any] | None, base_sp: float | None = None) -> str:
+    """«5 → 23.5 SP (12.0%)» like the SD quarter report."""
+    if not x:
+        return "-"
+    text = f"{x.get('count')} → {float(x.get('sp') or 0):g} SP"
+    if base_sp:
+        text += f" ({100.0 * float(x.get('sp') or 0) / base_sp:.1f}%)"
+    return text
+
+
+def quarter_table(reports: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Rows of the DM quarter block; columns q0, q1, ... = quarters newest first."""
+    if not reports:
+        return []
+
+    def base_sp(r: dict[str, Any]) -> float | None:
+        return _num((r.get("base") or {}).get("sp"))
+
+    def plan(r: dict[str, Any], key: str) -> str:
+        p = r.get("plan")
+        if not p:
+            return "нет плана"
+        if key == "estimate_change_sp":
+            return f"{p.get(key):+g} SP"
+        return _cs(p.get(key))
+
+    lines: list[tuple[str, str, Callable[[dict[str, Any]], str]]] = [
+        ("Баланс", "План Q", lambda r: plan(r, "plan")),
+        ("Баланс", "− вылетело", lambda r: plan(r, "dropped")),
+        ("Баланс", "+ доделки с прошлых Q", lambda r: plan(r, "leftover")),
+        ("Баланс", "+ влетело после челленджа", lambda r: plan(r, "added")),
+        ("Баланс", "+ уточнение оценок", lambda r: plan(r, "estimate_change_sp")),
+        ("Баланс", "= база работ Q", lambda r: _cs(r.get("base"))),
+    ]
+    for i, title in enumerate(
+        ("Выпущено на бой", "Готово на стороне DM, ждёт других команд", "В тестировании", "В разработке",
+         "Не начато")
+    ):
+        lines.append(("Партиция", title, lambda r, i=i: _cs((r.get("partition") or [{}] * 5)[i], base_sp(r))))
+    lines += [
+        ("Срезы", "Влетели внепланово", lambda r: _cs((r.get("plan") or {}).get("added"), base_sp(r))
+         if r.get("plan") else "нет плана"),
+        ("Срезы", "Не начато / перенесли на другой Q", lambda r: _cs(r.get("not_started_q"))),
+        ("Срезы", "Съехало незначительно (😐)", lambda r: _cs(r.get("slip_mild"), base_sp(r))
+         if r.get("closed") else f"квартал идёт, с 😐: {r.get('slip_marked')}"),
+        ("Срезы", "Съехало сильно (😐)", lambda r: _cs(r.get("slip_strong"), base_sp(r))
+         if r.get("closed") else "квартал идёт"),
+        ("Срезы", "Плановые многоквартальные", lambda r: _cs(r.get("multi"))),
+        ("Проценты", "Выпуск на стороне DM", lambda r: _fmt(r.get("shipped_dm_pct"), "%")),
+        ("Проценты", "Throughput по SP (от обязательства)", lambda r: _fmt(r.get("throughput_sp_pct"), "%")),
+        ("Проценты", "Throughput по числу PLN", lambda r: _fmt(r.get("throughput_count_pct"), "%")),
+        ("Проценты", "Roadmap Delivery Rate", lambda r: _fmt(r.get("rdr_pct"), "%")),
+        ("Проценты", "Scope Change Rate", lambda r: _fmt((r.get("plan") or {}).get("scope_change_pct"), "%")
+         if r.get("plan") else "нет плана"),
+    ]
+    out = []
+    for block, title, fn in lines:
+        row: dict[str, Any] = {"block": block, "line": title}
+        for k, r in enumerate(reports):
+            row[f"q{k}"] = fn(r)
+        out.append(row)
+    out.insert(0, {"block": "", "line": "Квартал", **{f"q{k}": r.get("quarter") for k, r in enumerate(reports)}})
+    return out
 
 
 # ------------------------------------------------------------------ router
@@ -368,19 +572,25 @@ def build_router(factory: async_sessionmaker[AsyncSession]) -> APIRouter:
         return [process_row(r) for r in rows[-n:]]
 
     @router.get("/api/flow/medians")
-    async def medians(n: int = HISTORY) -> list[dict[str, Any]]:
-        """Every trend series: median of the last n closed sprints (a baseline for goals)."""
+    async def medians(n: int = HISTORY, chart: str = "") -> list[dict[str, Any]]:
+        """Every trend series: median of the last n closed sprints (a baseline for goals).
+
+        ``chart`` keeps one group (one stat panel per group on the dashboard);
+        ``value`` is numeric for stat panels, ``name`` = «series, unit».
+        """
         rows = await rows_sorted()
         idx = [i for i, r in enumerate(rows) if r.state == "closed"][-n:]
         pipe = [pipeline_row(rows[i], _typical_sp(rows, i)) for i in idx]
         proc = [process_row(rows[i]) for i in idx]
         out = []
-        for chart, label, src, key, unit in TREND_SERIES:
+        for group, label, src, key, unit in TREND_SERIES:
+            if chart and group != chart:
+                continue
             data = pipe if src == "p" else proc
             vals = [v for v in (_num(d.get(key)) for d in data) if v is not None]
             last = _num(data[-1].get(key)) if data else None
             out.append({
-                "chart": chart, "metric": label,
+                "chart": group, "metric": label, "name": f"{label}, {unit}", "value": _median(vals),
                 "median": _fmt(_median(vals), unit) if vals else "-",
                 "last": _fmt(last, unit) if last is not None else "-",
                 "last_sprint": data[-1]["sprint"] if data else "",
@@ -413,11 +623,36 @@ def build_router(factory: async_sessionmaker[AsyncSession]) -> APIRouter:
                 for u in unplanned if u.get("kind") == "dor"
             ],
             "external": proc.get("external") or [],
+            "urgent": (proc.get("urgent") or {}).get("list") or [],
+            "urgent_open": (proc.get("urgent") or {}).get("open_list") or [],
+            "punted": (proc.get("punted") or {}).get("list") or [],
+            "requests_late": (proc.get("requests") or {}).get("late_list") or [],
+            "alerts_late": (proc.get("alerts") or {}).get("late_list") or [],
+            "alerts_stale": (proc.get("alerts") or {}).get("stale_list") or [],
             "retro_open": (proc.get("retro") or {}).get("open_list") or [],
         }
         if kind not in sources:
             raise HTTPException(status_code=400, detail=f"kind: {', '.join(sources)}")
         return sources[kind]
+
+    # ------------------------------------------------------------ quarter
+    @router.get("/api/flow/quarter")
+    async def quarter(n: int = 4) -> list[dict[str, Any]]:
+        """DM block of «Внутренние итоги»: one row per line, one column per quarter (newest first)."""
+        async with session_scope(factory) as session:
+            qrows = list((await session.execute(select(QuarterMetricsRow))).scalars().all())
+        qrows.sort(key=lambda r: r.quarter, reverse=True)
+        return quarter_table([r.report_json or {} for r in qrows[:n]])
+
+    @router.get("/api/flow/quarter/list")
+    async def quarter_list(quarter: str = "") -> list[dict[str, Any]]:
+        async with session_scope(factory) as session:
+            qrows = list((await session.execute(select(QuarterMetricsRow))).scalars().all())
+        if not qrows:
+            return []
+        qrows.sort(key=lambda r: r.quarter)
+        row = next((r for r in qrows if r.quarter == quarter), qrows[-1])
+        return list((row.report_json or {}).get("list") or [])
 
     # ------------------------------------------------------------ people
     @router.get("/api/flow/people/norm")

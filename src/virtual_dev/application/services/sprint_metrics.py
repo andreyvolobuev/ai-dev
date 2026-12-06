@@ -68,6 +68,7 @@ class MergeRequestInfo:
     url: str
     merged_at: str = ""  # ISO, empty if not merged
     project_id: int = 0
+    draft: bool = False  # Draft/WIP right now: not ready, nobody owes it a review
 
 
 @dataclass(frozen=True)
@@ -112,6 +113,8 @@ class IssueDetail:
     last_activity: datetime | None = None
     # Description links a Mattermost thread (the urgency rule asks for one).
     has_thread_link: bool = False
+    # Every status change: (ISO time, from, to), oldest first.
+    status_changes: tuple[tuple[str, str, str], ...] = ()
 
 
 @dataclass

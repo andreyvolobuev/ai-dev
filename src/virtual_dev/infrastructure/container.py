@@ -15,6 +15,7 @@ from loguru import logger
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from virtual_dev.adapters.chat import MattermostChat
+from virtual_dev.adapters.chat.mattermost_activity import MattermostActivityClient
 from virtual_dev.adapters.code_agent import ClaudeAgentSdkCodeAgent
 from virtual_dev.adapters.embedder import FastembedEmbedder
 from virtual_dev.adapters.knowledge_base import ConfluenceKb
@@ -26,9 +27,8 @@ from virtual_dev.adapters.secrets import EnvSecrets
 from virtual_dev.adapters.task_tracker import JiraTaskTracker
 from virtual_dev.adapters.task_tracker.jira_sprint_reports import JiraSprintReportClient
 from virtual_dev.adapters.task_tracker.planeta import PlanetaClient
-from virtual_dev.adapters.vcs.gitlab_activity import GitlabActivityClient
-from virtual_dev.application.services.sprint_metrics_collector import SprintMetricsCollector
 from virtual_dev.adapters.vcs import GitIdentity, GitLabVcs
+from virtual_dev.adapters.vcs.gitlab_activity import GitlabActivityClient
 from virtual_dev.application.agents.dev import DevAgent
 from virtual_dev.application.agents.devops import DevOpsAgent
 from virtual_dev.application.agents.orchestrator import dev_agent_key
@@ -42,15 +42,16 @@ from virtual_dev.application.services import (
     ResearcherToolkit,
     RulesLoader,
 )
+from virtual_dev.application.services.agent_trace import AgentTrace
+from virtual_dev.application.services.analyst_session_repo import (
+    AnalystSessionRepository,
+)
 from virtual_dev.application.services.health_tracker import HealthTracker
 from virtual_dev.application.services.recovery_service import RecoveryService
 from virtual_dev.application.services.review_comment_classifier import (
     ReviewCommentClassifier,
 )
-from virtual_dev.application.services.agent_trace import AgentTrace
-from virtual_dev.application.services.analyst_session_repo import (
-    AnalystSessionRepository,
-)
+from virtual_dev.application.services.sprint_metrics_collector import SprintMetricsCollector
 from virtual_dev.domain.ports.chat import ChatPort
 from virtual_dev.domain.ports.code_agent import CodeAgentPort
 from virtual_dev.domain.ports.embedder import EmbedderPort
@@ -507,6 +508,14 @@ def _build_sprint_metrics_collector(
         PlanetaClient(url=settings.planeta_url, cookie=settings.planeta_cookie)
         if settings.planeta_cookie else None
     )
+    mattermost = None
+    if settings.mattermost_url and settings.mattermost_token:
+        verify: bool | str = settings.mattermost_ssl_verify
+        if settings.mattermost_ssl_verify and settings.mattermost_ssl_ca_file:
+            verify = settings.mattermost_ssl_ca_file
+        mattermost = MattermostActivityClient(
+            url=settings.mattermost_url, token=settings.mattermost_token, verify=verify,
+        )
     return SprintMetricsCollector(
         client=JiraSprintReportClient(url=settings.jira_url, token=settings.jira_token),
         session_factory=session_factory,
@@ -520,6 +529,7 @@ def _build_sprint_metrics_collector(
         ),
         jira_url=settings.jira_url,
         hours_per_day_by_login=_hours_norms(settings.sprint_metrics_hours_per_day),
+        mattermost=mattermost,
     )
 
 

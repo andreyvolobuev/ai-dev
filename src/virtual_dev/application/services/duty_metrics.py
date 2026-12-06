@@ -1,0 +1,259 @@
+"""Requests to the team and alerts in Mattermost: reaction times and statuses.
+
+Pure computation over raw Mattermost posts (``/channels/{id}/posts``), no I/O.
+Rules come from the DM process «Работа с алертами и ответственность за
+источники» (Confluence, DM › Соглашения) and its metrics page:
+
+* **requests** — a root post in ~team-data-mining from someone outside the
+  team. Reaction = first reply or emoji reaction from a team member.
+  Norm: taken within 4 working hours.
+* **alerts** — every root post in the duty channels (bot alerts and
+  @dm-help threads). Reaction = first reply or emoji from a person (not a
+  bot). Deadline: 4 working hours (class P2, alerts carry no class yet);
+  an alert that came outside working hours — 2 working hours of the next
+  working day. Status = ✅ (white_check_mark) or 🏗 (construction) from a
+  person: an alert without it is not handled.
+
+Working hours: 10:00-19:00 MSK on working days of the Russian calendar.
+"""
+
+from __future__ import annotations
+
+import re
+import statistics
+from datetime import UTC, datetime, timedelta, timezone
+from typing import Any
+
+from virtual_dev.application.services.work_calendar import is_working_day
+
+MSK = timezone(timedelta(hours=3))
+WORK_START_H, WORK_END_H = 10, 19
+REQUEST_NORM_WH = 4.0
+ALERT_NORM_WH = 4.0
+ALERT_OFF_HOURS_NORM_WH = 2.0
+STALE_DAYS = 7
+STATUS_EMOJI = ("white_check_mark", "heavy_check_mark", "construction")
+_TASK_RE = re.compile(r"\b(?:DM|BOTS)-\d+\b")
+
+
+def _dt(ms: int | float) -> datetime:
+    return datetime.fromtimestamp(ms / 1000, tz=UTC)
+
+
+def _median(values: list[float]) -> float | None:
+    return round(statistics.median(values), 1) if values else None
+
+
+def work_hours_between(a: datetime, b: datetime) -> float:
+    """Working hours (10-19 MSK, working days) between two moments."""
+    if b <= a:
+        return 0.0
+    a, b = a.astimezone(MSK), b.astimezone(MSK)
+    total = 0.0
+    day = a.replace(hour=0, minute=0, second=0, microsecond=0)
+    while day < b:
+        if is_working_day(day.date()):
+            lo = max(a, day.replace(hour=WORK_START_H))
+            hi = min(b, day.replace(hour=WORK_END_H))
+            if hi > lo:
+                total += (hi - lo).total_seconds() / 3600
+        day += timedelta(days=1)
+    return round(total, 2)
+
+
+def in_working_hours(t: datetime) -> bool:
+    m = t.astimezone(MSK)
+    return is_working_day(m.date()) and WORK_START_H <= m.hour < WORK_END_H
+
+
+def _roots(posts: dict[str, dict[str, Any]], start: datetime, end: datetime) -> list[dict[str, Any]]:
+    out = []
+    for p in posts.values():
+        if p.get("root_id") or p.get("type") or p.get("delete_at"):
+            continue  # replies, joins/leaves, deleted
+        at = _dt(int(p.get("create_at") or 0))
+        if start <= at < end:
+            out.append(p)
+    return sorted(out, key=lambda p: int(p.get("create_at") or 0))
+
+
+def _replies(posts: dict[str, dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
+    out: dict[str, list[dict[str, Any]]] = {}
+    for p in posts.values():
+        rid = p.get("root_id")
+        if rid and not p.get("delete_at"):
+            out.setdefault(str(rid), []).append(p)
+    return out
+
+
+def _reactions(p: dict[str, Any]) -> list[dict[str, Any]]:
+    return list(((p.get("metadata") or {}).get("reactions")) or [])
+
+
+def _first_reaction(
+    root: dict[str, Any], replies: list[dict[str, Any]], who_counts: Any,
+) -> tuple[datetime | None, str]:
+    """Earliest reply or emoji by someone ``who_counts(user_id)`` accepts."""
+    best: tuple[int, str] | None = None
+    for r in replies:
+        if (r.get("props") or {}).get("from_bot") or (r.get("props") or {}).get("from_webhook"):
+            continue  # webhooks post under a person's id
+        uid = str(r.get("user_id") or "")
+        if uid and who_counts(uid) and (best is None or int(r["create_at"]) < best[0]):
+            best = (int(r["create_at"]), uid)
+    for rc in _reactions(root):
+        uid = str(rc.get("user_id") or "")
+        if uid and who_counts(uid) and (best is None or int(rc.get("create_at") or 0) < best[0]):
+            best = (int(rc.get("create_at") or 0), uid)
+    return (_dt(best[0]), best[1]) if best else (None, "")
+
+
+def _title(p: dict[str, Any], limit: int = 90) -> str:
+    text = str(p.get("message") or "")
+    if not text:
+        att = ((p.get("props") or {}).get("attachments")) or []
+        if att:
+            text = str(att[0].get("title") or att[0].get("text") or "")
+    text = re.sub(r"https?://\S+", "", text)
+    text = re.sub(r"[#*~`>|]+", "", text).replace(":done:", "").strip()
+    text = " ".join(text.split())
+    return text[:limit]
+
+
+def _link(base_url: str, team: str, post_id: str) -> str:
+    return f"{base_url.rstrip('/')}/{team}/pl/{post_id}"
+
+
+# ------------------------------------------------------------ requests
+def request_stats(
+    posts: dict[str, dict[str, Any]], *, start: datetime, end: datetime, now: datetime,
+    team_ids: set[str], bot_ids: set[str], usernames: dict[str, str],
+    base_url: str, team_name: str,
+) -> dict[str, Any]:
+    """Requests to the team from outside: time to the first answer of the team."""
+    replies = _replies(posts)
+    waits: list[float] = []
+    in_time = with_task = 0
+    rows: list[dict[str, Any]] = []
+    roots = [
+        p for p in _roots(posts, start, end)
+        if str(p.get("user_id")) not in team_ids and str(p.get("user_id")) not in bot_ids
+        and not ((p.get("props") or {}).get("from_bot"))
+    ]
+    for p in roots:
+        at = _dt(int(p["create_at"]))
+        thread = replies.get(str(p["id"]), [])
+        first, who = _first_reaction(p, thread, lambda uid: uid in team_ids)
+        wh = work_hours_between(at, first) if first else work_hours_between(at, min(now, end + timedelta(days=30)))
+        if first is not None:
+            waits.append(wh)
+        ok = first is not None and wh <= REQUEST_NORM_WH
+        in_time += ok
+        task = any(_TASK_RE.search(str(x.get("message") or "")) for x in [p, *thread])
+        with_task += task
+        if not ok:
+            rows.append({
+                "author": usernames.get(str(p.get("user_id")), ""),
+                "created": at.astimezone(MSK).strftime("%Y-%m-%d %H:%M"),
+                "title": _title(p), "url": _link(base_url, team_name, str(p["id"])),
+                "answer_wh": round(wh, 1) if first else None,
+                "answered_by": usernames.get(who, ""),
+            })
+    n = len(roots)
+    return {
+        "total": n,
+        "answered": len(waits),
+        "in_time": in_time,
+        "in_time_pct": round(100.0 * in_time / n, 1) if n else None,
+        "first_answer_wh_median": _median(waits),
+        "with_task": with_task,
+        "with_task_pct": round(100.0 * with_task / n, 1) if n else None,
+        "late_list": sorted(rows, key=lambda r: r["created"], reverse=True),
+    }
+
+
+# ------------------------------------------------------------ alerts
+def alert_stats(
+    channels: dict[str, dict[str, dict[str, Any]]], *, start: datetime, end: datetime, now: datetime,
+    bot_ids: set[str], usernames: dict[str, str], base_url: str, team_name: str,
+) -> dict[str, Any]:
+    """Alerts in the duty channels: reaction in time, statuses, noise."""
+    waits: list[float] = []
+    total = in_time = no_status = 0
+    per_channel: dict[str, int] = {}
+    late: list[dict[str, Any]] = []
+    unhandled: list[dict[str, Any]] = []
+    horizon = min(now, end)
+
+    def is_person(uid: str) -> bool:
+        return uid not in bot_ids
+
+    for name, posts in channels.items():
+        replies = _replies(posts)
+        roots = _roots(posts, start, end)
+        per_channel[name] = len(roots)
+        for p in roots:
+            total += 1
+            at = _dt(int(p["create_at"]))
+            thread = replies.get(str(p["id"]), [])
+            first, _who = _first_reaction(p, thread, is_person)
+            norm = ALERT_NORM_WH if in_working_hours(at) else ALERT_OFF_HOURS_NORM_WH
+            wh = work_hours_between(at, first) if first else work_hours_between(at, horizon)
+            if first is not None:
+                waits.append(wh)
+            ok = first is not None and wh <= norm
+            due_passed = wh > norm
+            in_time += ok
+            status = any(
+                rc.get("emoji_name") in STATUS_EMOJI and is_person(str(rc.get("user_id") or ""))
+                for rc in _reactions(p)
+            )
+            row = {
+                "channel": name, "created": at.astimezone(MSK).strftime("%Y-%m-%d %H:%M"),
+                "title": _title(p), "url": _link(base_url, team_name, str(p["id"])),
+                "reaction_wh": round(wh, 1) if first else None,
+            }
+            if not ok and due_passed:
+                late.append(row)
+            if not status:
+                no_status += 1
+                task = any(_TASK_RE.search(str(x.get("message") or "")) for x in [p, *thread])
+                age = (now - at).total_seconds() / 86400
+                if age > STALE_DAYS and not task:
+                    unhandled.append({**row, "age_days": round(age, 1)})
+    weeks = max(work_days_count(start, end) / 5.0, 0.2)
+    return {
+        "total": total,
+        "per_week": round(total / weeks, 1),
+        "per_channel": per_channel,
+        "in_time": in_time,
+        "in_time_pct": round(100.0 * in_time / total, 1) if total else None,
+        "reaction_wh_median": _median(waits),
+        "no_status": no_status,
+        "stale": len(unhandled),
+        "late_list": sorted(late, key=lambda r: r["created"], reverse=True)[:300],
+        "stale_list": sorted(unhandled, key=lambda r: -r["age_days"])[:300],
+    }
+
+
+def open_alerts(posts: dict[str, dict[str, Any]], *, bot_ids: set[str]) -> int:
+    """Root alerts in a channel without a status from a person (all loaded posts)."""
+    n = 0
+    for p in posts.values():
+        if p.get("root_id") or p.get("type") or p.get("delete_at"):
+            continue
+        if not any(rc.get("emoji_name") in STATUS_EMOJI and str(rc.get("user_id")) not in bot_ids
+                   for rc in _reactions(p)):
+            n += 1
+    return n
+
+
+def work_days_count(start: datetime, end: datetime) -> int:
+    """Working days in [start, end)."""
+    d = start.astimezone(MSK).date()
+    last = (end - timedelta(microseconds=1)).astimezone(MSK).date()
+    n = 0
+    while d <= last:
+        n += is_working_day(d)
+        d += timedelta(days=1)
+    return n

@@ -120,6 +120,39 @@ class JiraSprintReportClient:
                 out[issue["key"]] = self._to_detail(issue)
         return out
 
+    def raw_search(self, jql: str, fields: list[str], *, max_issues: int = 5000) -> list[dict[str, Any]]:
+        """Issues as Jira returns them, only the given fields (paged, no changelog)."""
+        out: list[dict[str, Any]] = []
+        while len(out) < max_issues:
+            data = self._get("/rest/api/2/search", {
+                "jql": jql, "fields": ",".join(fields), "maxResults": 100,
+                "startAt": len(out), "validateQuery": "false",
+            })
+            issues = data.get("issues") or []
+            out.extend(issues)
+            if not issues or len(out) >= int(data.get("total") or 0):
+                break
+        return out
+
+    def field_ids_by_name(self, names: list[str]) -> dict[str, str]:
+        """Field name -> id (first match) for the given names."""
+        want = set(names)
+        out: dict[str, str] = {}
+        for f in self._get("/rest/api/2/field"):
+            n = str(f.get("name") or "")
+            if n in want and n not in out:
+                out[n] = str(f["id"])
+        return out
+
+    def attachments(self, key: str) -> list[dict[str, Any]]:
+        data = self._get(f"/rest/api/2/issue/{key}", {"fields": "attachment"})
+        return list(((data.get("fields") or {}).get("attachment")) or [])
+
+    def download(self, url: str) -> bytes:
+        resp = self._session.get(url, timeout=_TIMEOUT)
+        resp.raise_for_status()
+        return resp.content
+
     def count(self, jql: str) -> int:
         data = self._get("/rest/api/2/search", {
             "jql": jql, "maxResults": 0, "fields": "key", "validateQuery": "false",
@@ -180,6 +213,7 @@ class JiraSprintReportClient:
         last_activity: datetime | None = None
         sprint_added: list[tuple[int, str, str]] = []
         approved_by = approved_at = ""
+        status_changes: list[tuple[str, str, str]] = []
         histories = ((issue.get("changelog") or {}).get("histories")) or []
         for h in sorted(histories, key=lambda x: x.get("created") or ""):
             at = _parse_jira_datetime(h.get("created"))
@@ -201,6 +235,10 @@ class JiraSprintReportClient:
                     continue
                 if item.get("field") != "status":
                     continue
+                status_changes.append((
+                    str(h.get("created") or ""), str(item.get("fromString") or ""),
+                    str(item.get("toString") or ""),
+                ))
                 if item.get("toString") == _IN_PROGRESS:
                     if in_progress_at is None:
                         in_progress_at = _parse_jira_datetime(h.get("created"))
@@ -240,6 +278,7 @@ class JiraSprintReportClient:
             approved_at=approved_at,
             last_activity=last_activity,
             has_thread_link=bool(_THREAD_RE.search(str(f.get("description") or ""))),
+            status_changes=tuple(status_changes),
         )
 
 

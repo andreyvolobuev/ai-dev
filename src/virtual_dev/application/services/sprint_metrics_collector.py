@@ -24,6 +24,17 @@ from virtual_dev.adapters.task_tracker.jira_sprint_reports import (
     JiraSprintReportClient,
     to_sprint_ref,
 )
+from virtual_dev.application.services import duty_metrics, quarter_metrics
+from virtual_dev.application.services.delivery_metrics import (
+    BACKLOG_READY_JQL,
+    DEBT_JQL,
+    URGENT_JQL,
+    backlog_depth,
+    burndown_evenness,
+    debt_backlog,
+    punted_by_status,
+    urgent_on_prod,
+)
 from virtual_dev.application.services.process_metrics import (
     RETRO_LABEL,
     ReviewInfo,
@@ -41,12 +52,12 @@ from virtual_dev.application.services.sprint_metrics import (
 )
 from virtual_dev.application.services.sprint_metrics_extra import covered_until, enrich, work_days
 from virtual_dev.infrastructure.db.base import session_scope
-from virtual_dev.infrastructure.db.models import SprintMetricsRow
+from virtual_dev.infrastructure.db.models import QuarterMetricsRow, SprintMetricsRow
 
 _MSK = timezone(timedelta(hours=3))
 
 # Bump when the computation changes: closed sprints get recomputed once.
-METRICS_VERSION = 10
+METRICS_VERSION = 11
 
 _REPORT_BUCKETS = (
     "completedIssues",
@@ -78,6 +89,28 @@ UNESTIMATED_JQL = (
 EXTERNAL_FILTER_JQL = "filter = 58785"
 
 
+class _ChatHistorySource(Protocol):
+    base_url: str
+    team: str
+
+    def posts_since(self, channel: str, since: datetime) -> dict[str, dict[str, Any]]: ...
+
+    def user_ids(self, usernames: list[str]) -> dict[str, str]: ...
+
+    def users(self, ids: list[str]) -> dict[str, dict[str, Any]]: ...
+
+
+# Where the team is asked for help, and the channels the duty watches
+# (DM process «Работа с алертами», Dec 2026). The general Krusenstern
+# channel is reported apart: it must simply be empty.
+REQUESTS_CHANNEL = "team-data-mining"
+DUTY_CHANNELS = ("data-mining-alerts", "dm-sources-alerts", "pts-alerts", "sd-bots-alerts", "data-mining-help")
+KRUS_CHANNEL = "krusenstern-prod-alerts"
+KRUS_LOOKBACK_DAYS = 60
+# Keys measured only while the sprint runs: kept when the sprint closes.
+SNAPSHOT_KEYS = ("backlog", "krus_open")
+
+
 class _AbsenceSource(Protocol):
     def absences(self, start: date, end: date) -> dict[str, set[date]]: ...
 
@@ -100,7 +133,15 @@ class SprintMetricsCollector:
         tool_capacity: dict[str, float] | None = None,
         sp_per_person: float = 6.0,
         hours_per_day_by_login: dict[str, float] | None = None,
+        mattermost: _ChatHistorySource | None = None,
+        duty_channels: tuple[str, ...] = DUTY_CHANNELS,
     ) -> None:
+        self._mm = mattermost
+        self._duty_channels = duty_channels
+        self._chat: dict[str, Any] = {}
+        self._debt_raw: list[dict[str, Any]] = []
+        self._velocity: list[tuple[datetime | None, float]] = []
+        self._prev_process: dict[int, dict[str, Any]] = {}
         self._hours_by_login = dict(hours_per_day_by_login or {})
         self._leads = leads
         self._tool_capacity = dict(tool_capacity or DEFAULT_TOOL_CAPACITY)
@@ -167,10 +208,14 @@ class SprintMetricsCollector:
         team = {int(s["id"]): to_sprint_ref(s) for s in team_raw}
 
         async with session_scope(self._session_factory) as session:
-            stored = {
-                row.sprint_id: (row.state, row.version)
-                for row in (await session.execute(select(SprintMetricsRow))).scalars()
-            }
+            all_rows = list((await session.execute(select(SprintMetricsRow))).scalars())
+            stored = {row.sprint_id: (row.state, row.version) for row in all_rows}
+            self._prev_process = {row.sprint_id: dict(row.process_json or {}) for row in all_rows}
+            self._velocity = sorted(
+                ((row.start_at, _team_done_sp(row.developers_json)) for row in all_rows
+                 if row.state == "closed"),
+                key=lambda x: (x[0] is None, x[0]),
+            )
 
         def needs(s: dict[str, Any]) -> bool:
             state = str(s.get("state")).lower()
@@ -190,6 +235,14 @@ class SprintMetricsCollector:
         except Exception:
             logger.exception("sprint metrics: retro items failed")
             self._retro = {}
+        try:
+            self._debt_raw = await asyncio.to_thread(
+                self._client.raw_search, DEBT_JQL, ["labels", "created", "resolutiondate"],
+            )
+        except Exception:
+            logger.exception("sprint metrics: tech debt backlog failed")
+            self._debt_raw = []
+        await self._load_chat(todo)
         computed = 0
         for sprint_raw in todo:
             try:
@@ -198,6 +251,10 @@ class SprintMetricsCollector:
             except Exception:
                 # One broken sprint must not block the rest; next tick retries.
                 logger.exception("sprint metrics: failed for sprint {}", sprint_raw.get("name"))
+        try:
+            await self._quarters()
+        except Exception:
+            logger.exception("sprint metrics: quarter block failed")
         return {"team_sprints": len(team), "computed": computed}
 
     def _now_msk(self) -> datetime:
@@ -317,8 +374,43 @@ class SprintMetricsCollector:
             out["retro"] = retro_items(self._retro, window=window, now=now, jira_url=self._jira_url)
             if self._gitlab is not None and mrs:
                 out["review"] = await self._reviews(mrs, now)
+        if window is not None:
+            start_dt = datetime(window[0].year, window[0].month, window[0].day, tzinfo=_MSK)
+            end_dt = datetime(window[1].year, window[1].month, window[1].day, tzinfo=_MSK) + timedelta(days=1)
+            team = next((d for d in metrics.developers if d.assignee == "*"), None)
+            planned_sp = float(team.planned_sp) if team is not None else 0.0
+            out["evenness"] = burndown_evenness(
+                metrics.issues, details, planned_sp=planned_sp, first=window[0], last=window[1],
+            )
+            try:
+                found = await asyncio.to_thread(
+                    self._client.search_details,
+                    URGENT_JQL.format(start=window[0].isoformat(), end=(window[1] + timedelta(days=1)).isoformat()),
+                )
+                out["urgent"] = urgent_on_prod(found, start=start_dt, end=end_dt, now=now, jira_url=self._jira_url)
+            except Exception:
+                logger.exception("sprint metrics: urgent issues failed for {}", sprint.name)
+            at_debt = now if active else end_dt
+            if self._debt_raw:
+                out["debt"] = debt_backlog(self._debt_raw, at_debt)
+            if not active:
+                complete = _parse_jira_datetime(sprint_raw.get("completeDate")) or end_dt
+                out["punted"] = punted_by_status(metrics.issues, details, at=complete, jira_url=self._jira_url)
+            out.update(self._chat_metrics(start_dt, end_dt, now))
         if not active:
+            prev = self._prev_process.get(sprint.id) or {}
+            for key in SNAPSHOT_KEYS:
+                if key in prev and key not in out:
+                    out[key] = prev[key]
             return out
+        try:
+            ready = await asyncio.to_thread(self._client.search_details, BACKLOG_READY_JQL)
+            before = [v for at, v in self._velocity if sprint.start is None or (at and at < sprint.start)]
+            out["backlog"] = backlog_depth(ready, before)
+        except Exception:
+            logger.exception("sprint metrics: backlog depth failed")
+        if self._chat.get("krus") is not None:
+            out["krus_open"] = duty_metrics.open_alerts(self._chat["krus"], bot_ids=self._chat["bot_ids"])
         out["stale"] = stale_issues(details, now, self._jira_url)
         checks = {
             "reserve": self._reserve,
@@ -334,6 +426,105 @@ class SprintMetricsCollector:
         out["snapshot_at"] = now.isoformat()
         return out
 
+    # -- Mattermost: requests and alerts ---------------------------------
+    async def _load_chat(self, todo: list[dict[str, Any]]) -> None:
+        """Channel history once per tick, back to the oldest sprint being computed."""
+        self._chat = {}
+        if self._mm is None or not todo:
+            return
+        starts = [d for d in (_parse_jira_datetime(s.get("startDate")) for s in todo) if d is not None]
+        if not starts:
+            return
+        since: datetime = min(starts) - timedelta(days=1)
+        mm = self._mm
+        channels: dict[str, dict[str, dict[str, Any]]] = {}
+        unavailable: list[str] = []
+        for name in (REQUESTS_CHANNEL, *self._duty_channels):
+            try:
+                channels[name] = await asyncio.to_thread(mm.posts_since, name, since)
+            except Exception as exc:
+                logger.warning("sprint metrics: channel {} unavailable: {}", name, exc)
+                unavailable.append(name)
+        krus: dict[str, dict[str, Any]] | None = None
+        if any(str(s.get("state")).lower() == "active" for s in todo):
+            try:
+                krus = await asyncio.to_thread(
+                    mm.posts_since, KRUS_CHANNEL, datetime.now(UTC) - timedelta(days=KRUS_LOOKBACK_DAYS),
+                )
+            except Exception as exc:
+                logger.warning("sprint metrics: {} unavailable: {}", KRUS_CHANNEL, exc)
+        try:
+            team_ids = await asyncio.to_thread(mm.user_ids, self._team)
+            ids = sorted({
+                str(x.get("user_id")) for posts in channels.values() for p in posts.values()
+                for x in [p, *(((p.get("metadata") or {}).get("reactions")) or [])] if x.get("user_id")
+            })
+            users = await asyncio.to_thread(mm.users, ids) if ids else {}
+        except Exception:
+            logger.exception("sprint metrics: mattermost users failed")
+            return
+        self._chat = {
+            "channels": channels,
+            "unavailable": unavailable,
+            "krus": krus,
+            "team_ids": set(team_ids.values()),
+            "bot_ids": {uid for uid, u in users.items() if u.get("is_bot")},
+            "usernames": {uid: u.get("username", "") for uid, u in users.items()},
+        }
+
+    def _chat_metrics(self, start: datetime, end: datetime, now: datetime) -> dict[str, Any]:
+        c = self._chat
+        if not c:
+            return {}
+        mm = self._mm
+        assert mm is not None
+        out: dict[str, Any] = {}
+        common = {"bot_ids": c["bot_ids"], "usernames": c["usernames"],
+                  "base_url": mm.base_url, "team_name": mm.team}
+        if REQUESTS_CHANNEL in c["channels"]:
+            out["requests"] = duty_metrics.request_stats(
+                c["channels"][REQUESTS_CHANNEL], start=start, end=end, now=now,
+                team_ids=c["team_ids"], **common,
+            )
+        duty = {k: v for k, v in c["channels"].items() if k in self._duty_channels}
+        if duty:
+            out["alerts"] = duty_metrics.alert_stats(duty, start=start, end=end, now=now, **common)
+            out["alerts"]["unavailable"] = [x for x in c["unavailable"] if x in self._duty_channels]
+        return out
+
+    # -- quarter -------------------------------------------------------------
+    async def _quarters(self) -> None:
+        """DM block of the current and the previous quarter; freezes the plan at the start."""
+        today = self._today or date.today()
+        cur = quarter_metrics.quarter_of(today)
+        ids = await asyncio.to_thread(self._client.field_ids_by_name, list(quarter_metrics.FIELDS.values()))
+        fids = {k: ids.get(v, "") for k, v in quarter_metrics.FIELDS.items()}
+        fields = ["summary", "status", *[v for v in fids.values() if v]]
+        async with session_scope(self._session_factory) as session:
+            stored = {r.quarter: r for r in (await session.execute(select(QuarterMetricsRow))).scalars()}
+        for q in (quarter_metrics.shift(cur, -1), cur):
+            raw = await asyncio.to_thread(self._client.raw_search, quarter_metrics.jql(q), fields)
+            issues = [quarter_metrics.normalize(i, fids) for i in raw]
+            name = quarter_metrics.label(q)
+            prev = stored.get(name)
+            plan: dict[str, float] | None = (
+                {str(k): float(v) for k, v in prev.plan_json.items() if isinstance(v, (int, float))}
+                if prev is not None and prev.plan_json else None
+            )
+            plan_at = prev.plan_at if prev is not None else None
+            if plan is None and q == cur and (today - quarter_metrics.quarter_start(q)).days <= 7:
+                plan = quarter_metrics.plan_from_issues(issues, q)
+                plan_at = datetime.now(UTC)
+            report = quarter_metrics.quarter_report(
+                issues, q, today=today, plan=plan, jira_url=self._jira_url,
+            )
+            row = QuarterMetricsRow(
+                quarter=name, report_json=report, plan_json=dict(plan or {}), plan_at=plan_at,
+                computed_at=datetime.now(UTC),
+            )
+            async with session_scope(self._session_factory) as session:
+                await session.merge(row)
+
     async def _reviews(self, mrs: list[MergeRequestInfo], now: datetime) -> dict[str, Any]:
         own = [m for m in mrs if m.repo.split("/")[0] in self._own_groups]
         reviews: list[ReviewInfo] = []
@@ -341,6 +532,7 @@ class SprintMetricsCollector:
             base = ReviewInfo(
                 author=m.author, repo=m.repo, iid=m.iid, title=m.title, url=m.url,
                 state=m.state, created_at=m.created_at, merged_at=m.merged_at,
+                draft=m.draft,
             )
             try:
                 disc = await asyncio.to_thread(self._gitlab.discussions, m.project_id, m.iid)
@@ -393,3 +585,10 @@ class SprintMetricsCollector:
             "sprint_id": int(nxt["id"]), "name": str(nxt.get("name") or ""),
             "work_days": len(days) or 10, "absent": absent, "planned": planned,
         }
+
+
+def _team_done_sp(developers: list[dict[str, Any]] | None) -> float:
+    for d in developers or []:
+        if d.get("assignee") == "*":
+            return float(d.get("done_sp") or 0.0)
+    return 0.0

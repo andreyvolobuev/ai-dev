@@ -537,3 +537,19 @@ class SprintMetricsRow(Base):
     # METRICS_VERSION the row was computed with; older closed rows are redone.
     version: Mapped[int] = mapped_column(Integer, default=0)
     computed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+
+
+class QuarterMetricsRow(Base):
+    """DM block of the quarter results, one row per quarter («2026 Q4»).
+
+    ``plan_json`` is the quarter plan frozen by the collector at the start of
+    the quarter ({PLN key: DM SP}); empty when the bot started too late.
+    """
+
+    __tablename__ = "quarter_metrics"
+
+    quarter: Mapped[str] = mapped_column(String(16), primary_key=True)
+    report_json: Mapped[dict[str, object]] = mapped_column(JSON, default=dict)
+    plan_json: Mapped[dict[str, object]] = mapped_column(JSON, default=dict)
+    plan_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    computed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)

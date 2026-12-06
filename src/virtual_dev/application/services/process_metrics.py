@@ -219,9 +219,19 @@ class ReviewInfo:
     blocking_resolved_by_other: int = 0  # resolved by someone else than the comment author
     blocking_open: int = 0
     resolved_by_other: tuple[str, ...] = field(default_factory=tuple)
+    draft: bool = False  # still a Draft: does not wait for a review
+    ready_at: str = ""  # last "marked as ready": the wait for a review starts here
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
+
+
+_READY_RE = re.compile(r"marked (?:this merge request )?as \*{0,2}ready", re.I)
+_DRAFT_TITLE_RE = re.compile(r"^\s*(?:\[?draft\]?:?|\(draft\)|wip:?)\s", re.I)
+
+
+def is_draft(title: str, flag: bool = False) -> bool:
+    return flag or bool(_DRAFT_TITLE_RE.match(title or ""))
 
 
 def review_from_notes(base: ReviewInfo, discussions: list[dict[str, Any]]) -> ReviewInfo:
@@ -233,10 +243,14 @@ def review_from_notes(base: ReviewInfo, discussions: list[dict[str, Any]]) -> Re
         notes = disc.get("notes") or []
         for idx, note in enumerate(notes):
             who = str((note.get("author") or {}).get("username") or "")
-            if not who or who == base.author:
-                continue
             body = str(note.get("body") or "")
             system = bool(note.get("system"))
+            if system and _READY_RE.search(body):
+                at_ready = _parse(note.get("created_at"))
+                if at_ready is not None and (not base.ready_at or at_ready.isoformat() > base.ready_at):
+                    base.ready_at = at_ready.isoformat()
+            if not who or who == base.author:
+                continue
             if system and not body.lower().startswith("approved"):
                 continue
             at = _parse(note.get("created_at"))
@@ -284,6 +298,10 @@ def review_stats(
             continue
         merged = _parse(r.merged_at)
         resp = _parse(r.first_response_at)
+        # A Draft is not ready: nobody owes it a review. Review clocks start
+        # when the MR left Draft (last "marked as ready"), not when it was opened.
+        draft = r.state == "opened" and is_draft(r.title, r.draft)
+        since = max(created, _parse(r.ready_at) or created)
         for who in r.reviewers:
             if not team_set or who in team_set:
                 reviewer_count[who] += 1
@@ -292,12 +310,12 @@ def review_stats(
         row = {"author": r.author, "url": r.url, "title": r.title, "repo": r.repo}
         if resp is not None:
             first.append(working_days_between(created, resp))
-        elif r.state == "opened":
-            wait = working_days_between(created, now)
+        elif r.state == "opened" and not draft:
+            wait = working_days_between(since, now)
             if wait > REVIEW_FIRST_RESPONSE_WD:
                 waiting.append({**row, "wait_wd": round(wait, 1)})
         if merged is not None:
-            wd = working_days_between(created, merged)
+            wd = working_days_between(min(since, merged), merged)
             merge.append(wd)
             if wd > REVIEW_MERGE_WD:
                 over4.append({**row, "merge_wd": round(wd, 1)})
@@ -305,8 +323,8 @@ def review_stats(
                 no_review.append(row)
             if r.blocking_open:
                 blocking_viol.append({**row, "problem": f"смержен с открытыми blocking: {r.blocking_open}"})
-        elif r.state == "opened":
-            age = working_days_between(created, now)
+        elif r.state == "opened" and not draft:
+            age = working_days_between(since, now)
             if age > REVIEW_MERGE_WD:
                 over4.append({**row, "merge_wd": round(age, 1), "open": True})
         if r.blocking_resolved_by_other:

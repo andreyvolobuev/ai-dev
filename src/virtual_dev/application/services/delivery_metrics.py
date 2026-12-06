@@ -1,0 +1,282 @@
+"""Delivery metrics of a sprint and the backlog behind it (SD process metrics).
+
+Pure computation, no I/O. Definitions follow Confluence «Метрики команд»
+(Сервис Данных, процессные метрики) and are agreed with the team lead:
+
+* **urgent on prod** (SD «Количество багов на проде») — DM/BOTS issues with
+  Blocker/Critical that are a bug (type «Ошибка») or support (``dmp-sup``):
+  how many appeared in the sprint, how fast they were closed, SP spent.
+* **punted by status** (SD №2 «Вылеты») — issues that were in the sprint at
+  its start and did not close in it, by status at the end of the sprint.
+* **burndown evenness** (SD №5) — for each working day, SP closed that day
+  / SP planned at the start; the metric is the largest day. Norm: ≤ 10%.
+* **backlog depth** (SD №6) — estimated, not closed DM/BOTS issues outside
+  the running sprint, in SP / average velocity of the last 3 closed sprints.
+  Norm: ≥ 1 sprint.
+* **tech debt and support backlog** (SD №13) — open ``dmp-tech`` / ``dmp-sup``
+  issues on a date and their median age.
+"""
+
+from __future__ import annotations
+
+import statistics
+from collections import defaultdict
+from datetime import UTC, date, datetime, timedelta, timezone
+from typing import Any
+
+from virtual_dev.application.services.sprint_metrics import (
+    DUTY_LABEL,
+    UNASSIGNED_LOGIN,
+    IssueDetail,
+    IssueOutcome,
+)
+from virtual_dev.application.services.work_calendar import is_working_day
+
+MSK = timezone(timedelta(hours=3))
+URGENT_PRIORITIES = ("Blocker", "Critical")
+BUG_TYPES = ("Ошибка", "Bug")
+SUP_LABEL = "dmp-sup"
+TECH_LABEL = "dmp-tech"
+
+# Urgent issues of DM/BOTS that touch a window (created or resolved in it).
+URGENT_JQL = (
+    'project in (DM, BOTS) AND priority in (Blocker, Critical) '
+    'AND (issuetype = "Ошибка" OR labels = dmp-sup) '
+    'AND ((created >= "{start}" AND created < "{end}") OR (resolved >= "{start}" AND resolved < "{end}") '
+    'OR resolution = Unresolved)'
+)
+# Estimated and not closed, outside the running sprint (future sprints count).
+BACKLOG_READY_JQL = (
+    'project in (DM, BOTS) AND resolution = Unresolved AND "Story Points" > 0 '
+    'AND status != "Waiting For Response" AND (sprint is EMPTY OR sprint not in openSprints())'
+)
+# Tech debt and support, open now or closed in the last ~1.5 years (history).
+DEBT_JQL = (
+    "project in (DM, BOTS) AND labels in (dmp-tech, dmp-sup) "
+    "AND (resolution = Unresolved OR resolved >= -550d)"
+)
+EVENNESS_NORM_PCT = 10.0
+DEPTH_NORM = 1.0
+
+# Status names -> the groups SD reports punted issues by.
+STATUS_GROUP = {
+    "open": "To Do", "to do": "To Do", "backlog": "To Do", "reopened": "To Do",
+    "selected for development": "To Do", "new": "To Do",
+    "in progress": "In Progress", "development": "In Progress",
+    "in review": "Review", "review": "Review", "code review": "Review",
+    "testing": "Test", "test": "Test", "ready for test": "Test", "in testing": "Test",
+    "waiting for response": "Ожидание", "blocked": "Ожидание", "waiting": "Ожидание",
+}
+STATUS_ORDER = ("To Do", "In Progress", "Review", "Test", "Ожидание")
+
+
+def _parse(ts: str | None) -> datetime | None:
+    if not ts:
+        return None
+    for fmt in ("%Y-%m-%dT%H:%M:%S.%f%z", "%Y-%m-%dT%H:%M:%S%z"):
+        try:
+            return datetime.strptime(ts, fmt)
+        except ValueError:
+            pass
+    try:
+        dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
+
+
+def _median(values: list[float]) -> float | None:
+    return round(statistics.median(values), 1) if values else None
+
+
+def _wd_between(a: datetime, b: datetime) -> float:
+    """Working days (fractional) between two moments."""
+    if b <= a:
+        return 0.0
+    total = 0.0
+    day = datetime(a.year, a.month, a.day, tzinfo=a.tzinfo or UTC)
+    while day < b:
+        nxt = day + timedelta(days=1)
+        if is_working_day(day.date()):
+            lo, hi = max(a, day), min(b, nxt)
+            if hi > lo:
+                total += (hi - lo).total_seconds() / 86400
+        day = nxt
+    return round(total, 2)
+
+
+def group_status(name: str) -> str:
+    return STATUS_GROUP.get((name or "").strip().lower(), name or "-")
+
+
+def status_at(d: IssueDetail, at: datetime) -> str:
+    """Status the issue had at a moment (from the changelog)."""
+    current = d.status
+    if not d.status_changes:
+        return current
+    first_from = d.status_changes[0][1]
+    last = first_from or current
+    for ts, _from, to in d.status_changes:
+        t = _parse(ts)
+        if t is None:
+            continue
+        if t > at:
+            break
+        last = to
+    return last
+
+
+# ------------------------------------------------------------ urgent on prod
+def urgent_on_prod(
+    found: dict[str, IssueDetail], *, start: datetime, end: datetime, now: datetime, jira_url: str,
+) -> dict[str, Any]:
+    """Blocker/Critical bugs and support of DM/BOTS in [start, end)."""
+    created: list[dict[str, Any]] = []
+    fix_wd: list[float] = []
+    closed_sp = 0.0
+    closed = 0
+    open_now: list[dict[str, Any]] = []
+    for d in found.values():
+        if d.priority not in URGENT_PRIORITIES:
+            continue
+        if d.issuetype not in BUG_TYPES and SUP_LABEL not in d.labels:
+            continue
+        row = {
+            "key": d.key, "title": d.summary, "url": f"{jira_url}/browse/{d.key}",
+            "priority": d.priority, "assignee": d.assignee or UNASSIGNED_LOGIN, "status": d.status,
+            "created": d.created.astimezone(MSK).strftime("%Y-%m-%d") if d.created else "",
+            "sp": d.story_points,
+        }
+        if d.created is not None and start <= d.created < end:
+            if d.resolved is not None:
+                row["fix_wd"] = _wd_between(d.created, d.resolved)
+            created.append(row)
+        if d.resolved is not None and start <= d.resolved < end:
+            closed += 1
+            closed_sp += d.story_points or 0.0
+            if d.created is not None:
+                fix_wd.append(_wd_between(d.created, d.resolved))
+        if d.resolved is None and d.created is not None and d.created < end:
+            open_now.append({**row, "age_wd": _wd_between(d.created, min(now, end))})
+    return {
+        "created": len(created),
+        "closed": closed,
+        "closed_sp": round(closed_sp, 1),
+        "fix_wd_median": _median(fix_wd),
+        "open": len(open_now),
+        "list": sorted(created, key=lambda x: x["created"], reverse=True),
+        "open_list": sorted(open_now, key=lambda x: -x["age_wd"]),
+    }
+
+
+# ------------------------------------------------------------ punted issues
+def punted_by_status(
+    outcomes: list[IssueOutcome], details: dict[str, IssueDetail], *, at: datetime, jira_url: str,
+) -> dict[str, Any]:
+    """Planned at the start, not closed in the sprint: status at the end."""
+    groups: dict[str, dict[str, float]] = {}
+    items: list[dict[str, Any]] = []
+    for o in outcomes:
+        if not o.planned or o.outcome not in ("not_done", "removed"):
+            continue
+        d = details.get(o.key)
+        status = status_at(d, at) if d is not None else o.status
+        g = group_status(status)
+        rec = groups.setdefault(g, {"count": 0, "sp": 0.0})
+        rec["count"] += 1
+        rec["sp"] += o.sp_initial or 0.0
+        items.append({
+            "key": o.key, "title": o.summary, "url": f"{jira_url}/browse/{o.key}",
+            "assignee": o.assignee, "status": g, "sp": o.sp_initial,
+            "how": "убрали из спринта" if o.outcome == "removed" else "не закрыли",
+        })
+    order = {s: i for i, s in enumerate(STATUS_ORDER)}
+    rows: list[dict[str, Any]] = [
+        {"status": g, "count": int(v["count"]), "sp": round(v["sp"], 1)}
+        for g, v in sorted(groups.items(), key=lambda kv: order.get(kv[0], 99))
+    ]
+    return {
+        "count": int(sum(v["count"] for v in groups.values())),
+        "sp": round(sum(v["sp"] for v in groups.values()), 1),
+        "by_status": rows,
+        "list": sorted(items, key=lambda x: order.get(str(x["status"]), 99)),
+    }
+
+
+# ------------------------------------------------------------ evenness
+def burndown_evenness(
+    outcomes: list[IssueOutcome], details: dict[str, IssueDetail], *,
+    planned_sp: float, first: date, last: date,
+) -> dict[str, Any]:
+    """Largest share of the planned SP closed on one working day of the sprint.
+
+    An issue closed on a weekend counts for the next working day: nobody
+    closes work on a Saturday on purpose, it is the Monday's result.
+    """
+    days: list[date] = []
+    d = first
+    while d <= last:
+        if is_working_day(d):
+            days.append(d)
+        d += timedelta(days=1)
+    per_day: dict[date, float] = defaultdict(float)
+    for o in outcomes:
+        if o.outcome != "done" or DUTY_LABEL in (details.get(o.key) or IssueDetail(key=o.key)).labels:
+            continue
+        det = details.get(o.key)
+        if det is None or det.resolved is None:
+            continue
+        day = det.resolved.astimezone(MSK).date()
+        while not is_working_day(day) and day <= last:
+            day += timedelta(days=1)
+        day = min(max(day, first), last)
+        per_day[day] += o.sp_current if o.sp_current is not None else (o.sp_initial or 0.0)
+    if not planned_sp or not days:
+        return {"max_pct": None, "max_day": "", "days": []}
+    pcts = {x: round(100.0 * per_day.get(x, 0.0) / planned_sp, 1) for x in days}
+    rows: list[dict[str, Any]] = [
+        {"day": x.isoformat(), "sp": round(per_day.get(x, 0.0), 1), "pct": pcts[x]} for x in days
+    ]
+    top = max(days, key=lambda x: pcts[x])
+    closed_any = per_day.get(top, 0.0) > 0
+    return {"max_pct": pcts[top] if closed_any else 0.0, "max_day": top.isoformat() if closed_any else "",
+            "days": rows, "over_norm_days": sum(1 for x in days if pcts[x] > EVENNESS_NORM_PCT)}
+
+
+# ------------------------------------------------------------ backlog depth
+def backlog_depth(ready: dict[str, IssueDetail], velocities: list[float]) -> dict[str, Any]:
+    """SP of estimated issues outside the running sprint / mean velocity of 3 sprints."""
+    sp = round(sum(d.story_points or 0.0 for d in ready.values() if DUTY_LABEL not in d.labels), 1)
+    vel = [v for v in velocities[-3:] if v is not None]
+    avg = round(sum(vel) / len(vel), 1) if vel else None
+    by_tool: dict[str, float] = defaultdict(float)
+    for d in ready.values():
+        tool = next(iter(d.components), "") or d.project
+        by_tool[tool] += d.story_points or 0.0
+    return {
+        "ready_sp": sp,
+        "ready_count": len(ready),
+        "velocity_avg3": avg,
+        "depth": round(sp / avg, 2) if avg else None,
+        "by_tool": {k: round(v, 1) for k, v in sorted(by_tool.items(), key=lambda kv: -kv[1])},
+    }
+
+
+# ------------------------------------------------------------ tech debt / support
+def debt_backlog(raw: list[dict[str, Any]], at: datetime) -> dict[str, Any]:
+    """Open dmp-tech / dmp-sup issues at a moment, and their median age in days."""
+    out: dict[str, Any] = {}
+    for kind, label in (("tech", TECH_LABEL), ("sup", SUP_LABEL)):
+        ages: list[float] = []
+        for issue in raw:
+            f = issue.get("fields") or {}
+            if label not in (f.get("labels") or []):
+                continue
+            created = _parse(f.get("created"))
+            resolved = _parse(f.get("resolutiondate"))
+            if created is None or created > at or (resolved is not None and resolved <= at):
+                continue
+            ages.append((at - created).total_seconds() / 86400)
+        out[f"{kind}_open"] = len(ages)
+        out[f"{kind}_age_median"] = _median(ages)
+    return out
