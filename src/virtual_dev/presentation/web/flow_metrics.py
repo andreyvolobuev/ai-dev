@@ -141,6 +141,10 @@ def tile_name(metric: str) -> str:
     return next((short for prefix, short in TILE_NAMES if metric.startswith(prefix)), metric)
 
 
+# Canvas shows a "set text" placeholder for an empty string: blank fields get a no-break space.
+NBSP = "\u00a0"
+
+
 def kpi_canvas(rows: list[dict[str, Any]], prev: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     """Traffic light for Grafana canvas tiles: one flat row, fields ``t<N>_name / _value /
     _arrow / _norm / _status`` per tile N (index in TILE_NAMES). A metric missing this
@@ -153,11 +157,11 @@ def kpi_canvas(rows: list[dict[str, Any]], prev: list[dict[str, Any]] | None = N
         r = by_name.get(short)
         out[f"{k}_name"] = short
         if r is None:
-            out.update({f"{k}_value": "-", f"{k}_arrow": "", f"{k}_norm": "", f"{k}_status": 3})
+            out.update({f"{k}_value": "-", f"{k}_arrow": NBSP, f"{k}_norm": NBSP, f"{k}_status": 3})
             continue
         old, new = before.get(short), r["num"]
         out[f"{k}_value"] = r["value"]
-        out[f"{k}_arrow"] = "" if old is None or new is None or old == new else ("↑" if new > old else "↓")
+        out[f"{k}_arrow"] = NBSP if old is None or new is None or old == new else ("↑" if new > old else "↓")
         out[f"{k}_norm"] = "норма: " + str(r["norm"]).replace("–", "-")
         out[f"{k}_status"] = r["status"] if r["status"] is not None else 3
     return out
