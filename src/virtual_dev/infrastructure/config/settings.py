@@ -206,3 +206,6 @@ class Settings(BaseSettings):
     # session cookie. Empty = availability unknown.
     planeta_url: str = "https://planeta.2gis.ru"
     planeta_cookie: str = ""
+    # Personal norm of hours logged per day, "login=hours,..."; everyone else 6.
+    # The tech lead's task capacity is half of a developer's (Dec 2026).
+    sprint_metrics_hours_per_day: str = "g.golovin=4"

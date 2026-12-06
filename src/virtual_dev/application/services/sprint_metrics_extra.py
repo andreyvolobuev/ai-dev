@@ -130,6 +130,7 @@ def enrich(
     own_groups: tuple[str, ...],
     jira_url: str,
     hours_per_day: float = 6.0,  # hours a developer is expected to log per day (agreed Dec 2026)
+    hours_per_day_by_login: dict[str, float] | None = None,  # personal norms (e.g. tech lead: 4)
     hours_per_sp: float = 6.0,
     full_end: date | None = None,
     covered_end: date | None = None,
@@ -176,8 +177,9 @@ def enrich(
         dev.covered_days = len(covered)
         dev.absent_days = len(absent)
         dev.absences_known = absences is not None
-        dev.avail_hours = (len(days) - len(absent)) * hours_per_day
-        covered_avail[login] = (len(covered) - len({d for d in mine if d in covered})) * hours_per_day
+        norm = (hours_per_day_by_login or {}).get(login, hours_per_day)
+        dev.avail_hours = (len(days) - len(absent)) * norm
+        covered_avail[login] = (len(covered) - len({d for d in mine if d in covered})) * norm
         team_row.work_days = len(days)
         team_row.covered_days = len(covered)
         team_row.absent_days += len(absent)

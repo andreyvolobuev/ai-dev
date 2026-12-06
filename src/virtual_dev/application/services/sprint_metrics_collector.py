@@ -46,7 +46,7 @@ from virtual_dev.infrastructure.db.models import SprintMetricsRow
 _MSK = timezone(timedelta(hours=3))
 
 # Bump when the computation changes: closed sprints get recomputed once.
-METRICS_VERSION = 9
+METRICS_VERSION = 10
 
 _REPORT_BUCKETS = (
     "completedIssues",
@@ -99,7 +99,9 @@ class SprintMetricsCollector:
         leads: tuple[str, ...] = ("an.volobuev", "g.golovin"),
         tool_capacity: dict[str, float] | None = None,
         sp_per_person: float = 6.0,
+        hours_per_day_by_login: dict[str, float] | None = None,
     ) -> None:
+        self._hours_by_login = dict(hours_per_day_by_login or {})
         self._leads = leads
         self._tool_capacity = dict(tool_capacity or DEFAULT_TOOL_CAPACITY)
         self._sp_per_person = sp_per_person
@@ -264,6 +266,7 @@ class SprintMetricsCollector:
                 merge_requests=mrs, absences=absences, team=self._team,
                 own_groups=self._own_groups, jira_url=self._jira_url,
                 full_end=full_end, covered_end=covered_end,
+                hours_per_day_by_login=self._hours_by_login,
             )
             unplanned = [asdict(i) for i in items]
 

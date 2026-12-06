@@ -184,3 +184,20 @@ def test_worklog_belongs_to_the_previous_working_day() -> None:
     assert worked_day("2026-12-04") == "2026-12-03"  # Fri daily logs Wed+Thu, counted on Thu
     assert worked_day("2026-11-30") == "2026-11-27"  # Mon daily logs Friday (previous sprint)
     assert worked_day("2027-01-11") == "2026-12-30"  # first daily after the holidays
+
+
+def test_personal_hours_norm() -> None:
+    m = compute_sprint_metrics(S, REPORT, DETAILS, {4: S})
+    enrich(
+        m, window=WINDOW, details=DETAILS, period_issues=PERIOD, merge_requests=MRS,
+        absences={}, team=["alice", "bob"], own_groups=("sd-data-mining",),
+        jira_url="https://jira", hours_per_day_by_login={"bob": 4.0},
+    )
+    devs = {d.assignee: d for d in m.developers}
+    assert devs["alice"].avail_hours == 60 and devs["bob"].avail_hours == 40
+
+
+def test_hours_norms_setting() -> None:
+    from virtual_dev.infrastructure.container import _hours_norms
+
+    assert _hours_norms("g.golovin=4, x.y=5.5, broken, =3") == {"g.golovin": 4.0, "x.y": 5.5}

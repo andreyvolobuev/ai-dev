@@ -519,7 +519,20 @@ def _build_sprint_metrics_collector(
             x.strip() for x in settings.sprint_metrics_gitlab_groups.split(",") if x.strip()
         ),
         jira_url=settings.jira_url,
+        hours_per_day_by_login=_hours_norms(settings.sprint_metrics_hours_per_day),
     )
+
+
+def _hours_norms(raw: str) -> dict[str, float]:
+    """"g.golovin=4, x.y=5" -> {"g.golovin": 4.0, "x.y": 5.0}; bad parts are skipped."""
+    out: dict[str, float] = {}
+    for part in raw.split(","):
+        login, _, hours = part.partition("=")
+        try:
+            out[login.strip()] = float(hours)
+        except ValueError:
+            continue
+    return {k: v for k, v in out.items() if k}
 
 
 def _host(url: str) -> str | None:
