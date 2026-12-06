@@ -530,12 +530,11 @@ def sprint_kpi(rows: list[SprintMetricsRow], cur: SprintMetricsRow) -> list[dict
                         f"{req.get('first_answer_wh_median')} раб. ч; без ответа {req.get('total', 0) - req.get('answered', 0)}; "
                         f"с задачей в Jira {req.get('with_task_pct')}%"))
     al = proc.get("alerts") or {}
-    duty_on = bool(al.get("duty_started"))
 
     def duty(status: int | None) -> int | None:
-        return status if duty_on else None
+        # Graded even before the duty process starts: until then the team ignores the colour.
+        return status
 
-    first_duty = len(out)
     if al:
         miss = al.get("unavailable") or []
         out.append(_row("Дежурство", "Алерты с реакцией в срок", al.get("in_time_pct"), "%",
@@ -555,10 +554,6 @@ def sprint_kpi(rows: list[SprintMetricsRow], cur: SprintMetricsRow) -> list[dict
                         duty(_zero(proc.get("krus_open"))),
                         "Закреплённые посты канала: Алертилка держит алерт закреплённым, пока он не решён. "
                         "Цель процесса - пустой канал"))
-    if not duty_on:
-        for r in out[first_duty:]:
-            r["status_text"] = "не запущен"
-            r["hint"] = "Дежурство ещё не запущено: цифры для знакомства, без оценки. " + r["hint"]
     debt = proc.get("debt") or {}
     if debt:
         for kind, title in (("tech", "Открытый техдолг (dmp-tech)"), ("sup", "Открытый саппорт (dmp-sup)")):
@@ -734,8 +729,7 @@ MEDIAN_CONTEXT: dict[str, Callable[[Medians], str | None]] = {
     **{k: _part(k, ["planned_sp"], "плана")
        for k in ("punted_todo_sp", "punted_progress_sp", "punted_review_sp", "punted_test_sp")},
 }
-DUTY_KEYS = {"alerts_per_week", "alerts_no_status", "alerts_in_time_pct"}
-GREY = 3  # no verdict: no data, no norm or duty not started
+GREY = 3  # no verdict: no data or no norm
 
 
 def _norm_line(norm: str, context: str | None) -> str:
@@ -744,8 +738,8 @@ def _norm_line(norm: str, context: str | None) -> str:
     return f"{context}, норма: {norm}" if context else f"норма: {norm}"
 
 
-def median_tiles(pipe: list[dict[str, Any]], proc: list[dict[str, Any]], chart: str = "",
-                 duty_on: bool = True) -> list[dict[str, Any]]:
+def median_tiles(pipe: list[dict[str, Any]], proc: list[dict[str, Any]],
+                 chart: str = "") -> list[dict[str, Any]]:
     """Median of each trend series over the given closed sprints, with a verdict.
 
     ``status`` 0/1/2/3 (3 = grey), ``norm`` = «норма: ...», ``label`` = value with
@@ -771,8 +765,6 @@ def median_tiles(pipe: list[dict[str, Any]], proc: list[dict[str, Any]], chart: 
         arrow = "" if same else ("ꜛ" if recent > before else "ꜜ")  # type: ignore[operator]
         norm, rule = MEDIAN_RULES.get(key, ("", None))
         status = rule(m, med, (recent, before)) if rule is not None and m is not None else None
-        if key in DUTY_KEYS and not duty_on:
-            status = None
         text = _fmt(m, unit) if vals else "-"
         out.append({
             "chart": group, "metric": label, "name": f"{label}, {unit}", "value": m,
@@ -852,8 +844,7 @@ def build_router(factory: async_sessionmaker[AsyncSession]) -> APIRouter:
         idx = [i for i, r in enumerate(rows) if r.state == "closed"][-n:]
         pipe = [pipeline_row(rows[i], _typical_sp(rows, i)) for i in idx]
         proc = [process_row(rows[i]) for i in idx]
-        latest = (rows[-1].process_json or {}).get("alerts") or {} if rows else {}
-        return median_tiles(pipe, proc, chart, bool(latest.get("duty_started")))
+        return median_tiles(pipe, proc, chart)
 
     @router.get("/api/flow/list")
     async def lists(kind: str, sprint: str = "current") -> list[dict[str, Any]]:
