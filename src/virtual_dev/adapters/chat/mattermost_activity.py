@@ -88,9 +88,13 @@ class MattermostActivityClient:
         return out
 
     def pinned_count(self, channel: str) -> int:
-        """Pinned posts in a channel: open alerts (Alertilka pins an alert until it is resolved)."""
+        """Pinned posts in a channel: open alerts (Alertilka pins an alert until it is resolved).
+
+        ``/pinned``, not ``/stats``: stats need channel membership, and the bot is
+        not a member of every alert channel; pinned posts of a public channel are open.
+        """
         cid = self.channel_id(channel)
-        return int(self._get(f"/channels/{cid}/stats").get("pinnedpost_count") or 0)
+        return len(self._get(f"/channels/{cid}/pinned").get("order") or [])
 
     def user_ids(self, usernames: list[str]) -> dict[str, str]:
         """username -> id (unknown names are skipped)."""
