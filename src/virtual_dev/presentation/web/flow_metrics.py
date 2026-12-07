@@ -146,15 +146,48 @@ def _row(process: str, metric: str, value: Any, unit: str, norm: str, status: in
             "num": _num(value), "unit": unit}
 
 
+BALANCE_NORM = (("bus", 50), ("sup", 30), ("tech", 20))  # the 50/30/20 rule, % of SP
+
+
+def balance_row(t: dict[str, Any]) -> dict[str, Any]:
+    """«bus / sup / tech» shares of SP in one tile, coloured by the worst gap from 50/30/20."""
+    shares = [_num(t.get(f"{k}_pct")) for k, _n in BALANCE_NORM]
+    if any(v is None for v in shares):
+        return _row("Планирование", "Баланс SP", None, "%", "50/30/20", None)
+    gap = max(abs(v - n) for v, (_k, n) in zip(shares, BALANCE_NORM, strict=True))
+    row = _row("Планирование", "Баланс SP (bus / sup / tech)", gap, "п.п.", "50/30/20",
+               _status(gap, lambda x: x <= 10, lambda x: x <= 20),
+               "Доли SP задач спринта с метками dmp-bus / dmp-sup / dmp-tech. Правило 50/30/20, "
+               "отклонение каждой доли до 10 п.п. - норма")
+    row["value"] = " / ".join(f"{round(v):.0f}" for v in shares)
+    row["num_before"] = None  # three numbers: no single trend arrow
+    return row
+
+
+def challenge_row(ch: dict[str, Any]) -> dict[str, Any]:
+    """Business issues of the quarter's challenge left open, against the burn-down line."""
+    label, start, now, exp = ch.get("label"), ch.get("start") or 0, ch.get("open"), ch.get("expected")
+    if now is None:
+        row = _row("Бэклог", "Бизнес в бэклоге", None, "шт", "-", None,
+                   f"Нет задач dmp-bus с меткой {label}: метку челленджа ставят его задачам")
+        row["norm_note"] = f"нет метки {label}"
+        return row
+    status = BAD if now > start else (OK if exp is None or now <= exp else BAD)
+    return _row("Бэклог", "Бизнес в бэклоге", now, "шт", f"до {exp:g}", status,
+                f"Задачи dmp-bus с меткой {label}: на старте квартала {start}, открыто {now}"
+                f", добавлено после старта {ch.get('added', 0)}. Запас должен сгорать к концу квартала: "
+                f"сейчас по линии сгорания можно не больше {exp:g}")
+
+
 # Short tile names for the traffic light as tiles (prefix of the full metric name -> tile name).
 TILE_NAMES: list[tuple[str, str]] = [
     ("Выполнение плана спринта", "Выполнение плана"),
-    ("Выполнение плана аналитики", "Аналитика и QA"),
+    ("Выполнение аналитики", "Выполнение аналитики"),
     ("Разброс выполнения", "Стабильность плана"),
     ("Взято SP", "План к обычному"),
     ("Цели спринта", "Цели спринта"),
     ("Глубина бэклога", "Запас бэклога"),
-    ("Доля SP бизнес", "Бизнес-задачи"),
+    ("Баланс SP", "Баланс, % SP"),
     ("Влёты", "Влёты мимо процесса"),
     ("Задачи в работе без движения", "Простой > 3 дн."),
     ("Максимум SP", "Макс. закрыто за день"),
@@ -164,7 +197,7 @@ TILE_NAMES: list[tuple[str, str]] = [
     ("Внешние тикеты", "Внешние без задачи"),
     ("Задачи, оценённые точно", "Точность оценки"),
     ("Оценки с большим разбросом", "Разброс оценок"),
-    ("Время до первого ответа", "Первый ответ P75"),
+    ("Время до первого ответа", "Старт ревью P75"),
     ("MR дольше", "MR дольше 4 дн."),
     ("MR смержены", "Смержено без 2 апрувов"),
     ("Комментируют ревью", "Комментируют ревью"),
@@ -177,13 +210,15 @@ TILE_NAMES: list[tuple[str, str]] = [
     ("Алерты без статуса", "Алерты без статуса"),
     ("Алертов в неделю", "Алертов в неделю"),
     ("Открыто в krusenstern", "Алерты без канала"),
-    ("Открытый техдолг", "Техдолг"),
-    ("Открытый саппорт", "Саппорт"),
+    ("Открытый техдолг", "Техдолг в бэклоге"),
+    ("Открытый саппорт", "Саппорт в бэклоге"),
     ("Договорённости ретро", "Перенос задач ретро"),
     ("Темп спринта", "Темп спринта"),
     ("Открытые баги прода", "Открытые баги прода"),
     ("Доля blocking", "Доля blocking"),
     ("Автоапрувы", "Автоапрувы"),
+    ("Выполнение QA", "Выполнение QA"),
+    ("Бизнес в бэклоге", "Бизнес в бэклоге"),
 ]
 TILE_COLORS = {OK: "#73BF69", WATCH: "#FF9830", BAD: "#F2495C", None: "#6e6e6e"}
 
@@ -260,12 +295,12 @@ def _arrow(old: Any, new: Any) -> str:
 
 # Better direction of each traffic-light tile, by its index in TILE_NAMES.
 TILE_DIRS: list[Direction] = [
-    (80, 100), (80, 100), "down", "down", "up", (1, 3), (40, 60),
+    (80, 100), (80, 100), "down", "down", "up", (1, 3), "down",
     "down", "down", "down", "down", "up",
     "down", "down", "up", "down",
     "down", "down", "down", "up", "down", "down", "down",
     "down", "up", "up", "down", "down", "down", "down", "down", "down",
-    "up", "down", "down", "down",
+    "up", "down", "down", "down", (80, 100), "down",
 ]
 
 
@@ -641,12 +676,16 @@ def sprint_kpi(rows: list[SprintMetricsRow], cur: SprintMetricsRow) -> list[dict
                         "Главная метрика: SP закрытых задач из плана на старте / SP плана на старте"
                         + _unestimated(_team(last))))
     zp = proc.get("zero_sp_plan") or {}
-    if zp.get("planned"):
-        v = _pct(zp.get("done"), zp.get("planned"))
-        row = _row("Планирование", "Выполнение плана аналитики и QA", v, "%", "80–100%",
+    for key, title, what in (("analytics", "Выполнение аналитики", "аналитики (метка analytics)"),
+                             ("qa", "Выполнение QA", "QA (метка dm-qa)")):
+        part = zp.get(key) or {}
+        if not part.get("planned"):
+            continue
+        v = _pct(part.get("done"), part.get("planned"))
+        row = _row("Планирование", title, v, "%", "80–100%",
                    None if cur.state == "active" else _status(v, lambda x: 80 <= x <= 105, lambda x: x >= 65),
-                   f"В задачах, не в SP: аналитика и QA оцениваются в 0 SP. Закрыто {zp.get('done')} "
-                   f"из {zp.get('planned')} взятых на старте")
+                   f"В задачах, не в SP: задачи {what} оцениваются в 0 SP. Закрыто {part.get('done')} "
+                   f"из {part.get('planned')} взятых на старте")
         if cur.state == "active":
             row["status_text"] = "идёт"
         out.append(row)
@@ -689,15 +728,12 @@ def sprint_kpi(rows: list[SprintMetricsRow], cur: SprintMetricsRow) -> list[dict
     out.append(row)
     bl = proc.get("backlog") or {}
     if bl:
-        out.append(_row("Планирование", "Глубина бэклога", bl.get("depth"), "спр.", "1-3 спр.",
+        out.append(_row("Бэклог", "Глубина бэклога", bl.get("depth"), "спр.", "1-3 спр.",
                         depth_status(bl.get("depth")),
                         f"Оценённые задачи вне текущего спринта: {bl.get('ready_sp')} SP "
                         f"({bl.get('ready_count')} задач) / средняя velocity 3 спринтов {bl.get('velocity_avg3')} SP. "
                         f"Оценки старше 3 месяцев не считаются: {bl.get('stale_estimates', 0)} задач"))
-    out.append(_row("Планирование", "Доля SP бизнес-задач (dmp-bus)", t.get("bus_pct"), "%", "50% ±10",
-                    _status(t.get("bus_pct"), lambda x: 40 <= x <= 60, lambda x: 30 <= x <= 70),
-                    f"Правило 50/30/20: мало bus = квартальные обещания бизнесу отстают. "
-                    f"tech {t.get('tech_pct')}%, sup {t.get('sup_pct')}%"))
+    out.append(balance_row(t))
     # -- running the sprint -----------------------------------------------
     out.append(_row("Ведение спринта", "Влёты в спринт не по правилу",
                     p["scope_violations"], "шт", "0", _zero(p["scope_violations"]),
@@ -751,7 +787,7 @@ def sprint_kpi(rows: list[SprintMetricsRow], cur: SprintMetricsRow) -> list[dict
         row["norm_note"] = "нет данных об отпусках"
     out.append(row)
     # -- grooming ---------------------------------------------------------
-    out.append(_row("Груминг", "Задачи спринта не по DoR", t.get("dor_violations"), "шт", "0",
+    out.append(_row("Планирование", "Задачи спринта не по DoR", t.get("dor_violations"), "шт", "0",
                     _status(t.get("dor_violations"), lambda x: x == 0, lambda x: x <= 5),
                     "Больше 6 SP, нет ровно одного dmp-*, у задач DM нет эпика или компонента. Список внизу"))
     if "external" in proc:
@@ -844,6 +880,9 @@ def sprint_kpi(rows: list[SprintMetricsRow], cur: SprintMetricsRow) -> list[dict
                         duty(_zero(proc.get("krus_open"))),
                         "Закреплённые посты канала: Алертилка держит алерт закреплённым, пока он не решён. "
                         "Цель процесса - пустой канал"))
+    ch = proc.get("challenge")
+    if isinstance(ch, dict):
+        out.append(challenge_row(ch))
     debt = proc.get("debt") or {}
     if debt:
         for kind, title in (("tech", "Открытый техдолг (dmp-tech)"), ("sup", "Открытый саппорт (dmp-sup)")):
@@ -885,7 +924,7 @@ TREND_SERIES: list[tuple[str, str, str, str, str]] = [
     ("Время", "Списано", "p", "logged_hours", "ч"),
     ("Время", "Мимо доски", "p", "invisible_hours", "ч"),
     ("Время", "Видно времени", "p", "visible_pct", "%"),
-    ("Ревью: скорость", "Первый ответ, P75", "t", "first_response_p75", "дн."),
+    ("Ревью: скорость", "Старт ревью, P75", "t", "first_response_p75", "дн."),
     ("Ревью: скорость", "Мерж, P75", "t", "merge_p75", "дн."),
     ("Ревью: нарушения", "Без ревью", "t", "no_review_pct", "%"),
     ("Ревью: нарушения", "Доля blocking", "t", "blocking_pct", "%"),

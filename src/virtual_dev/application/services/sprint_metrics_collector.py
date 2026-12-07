@@ -33,6 +33,7 @@ from virtual_dev.application.services.delivery_metrics import (
     backlog_depth,
     bugs,
     burndown_evenness,
+    challenge_backlog,
     debt_backlog,
     estimate_accuracy,
     punted_by_status,
@@ -64,7 +65,7 @@ from virtual_dev.infrastructure.db.models import SprintMetricsRow
 _MSK = timezone(timedelta(hours=3))
 
 # Bump when the computation changes: closed sprints get recomputed once.
-METRICS_VERSION = 22
+METRICS_VERSION = 23
 FINAL_AFTER = timedelta(days=1)  # a closed sprint is recounted for a day, then frozen
 
 _REPORT_BUCKETS = (
@@ -167,6 +168,7 @@ class SprintMetricsCollector:
         self._sp_per_person = sp_per_person
         self._retro: dict[str, Any] = {}
         self._future: list[dict[str, Any]] = []
+        self._team_raw: list[dict[str, Any]] = []
         self._client = client
         self._session_factory = session_factory
         self._board_id = board_id
@@ -252,6 +254,7 @@ class SprintMetricsCollector:
 
         todo = [s for s in team_raw if needs(s)]
         self._future = [s for s in team_raw if str(s.get("state")).lower() == "future"]
+        self._team_raw = team_raw
         try:
             self._retro = await asyncio.to_thread(
                 self._client.search_details, f'labels = "{RETRO_LABEL}"',
@@ -415,6 +418,9 @@ class SprintMetricsCollector:
             at_debt = now if active else end_dt
             if self._debt_raw:
                 out["debt"] = debt_backlog(self._debt_raw, at_debt)
+                ch = challenge_backlog(self._debt_raw, sprint=sprint_raw, sprints=self._team_raw, at=at_debt)
+                if ch is not None:
+                    out["challenge"] = ch
             # Closed: status at the close. Running: what would fly out if it closed now.
             at_punt = now if active else (_parse_jira_datetime(sprint_raw.get("completeDate")) or end_dt)
             out["punted"] = punted_by_status(metrics.issues, details, at=at_punt, jira_url=self._jira_url)
@@ -630,9 +636,16 @@ def zero_sp_plan(outcomes: list[Any], details: dict[str, Any], jira_url: str) ->
     planned = [o for o in outcomes if o.planned and details.get(o.key) is not None
                and is_zero_sp_work(details[o.key].labels) and "dm-duty" not in details[o.key].labels]
     done = [o for o in planned if o.outcome == "done"]
+
+    def by(label: str) -> dict[str, int]:
+        mine = [o for o in planned if label in details[o.key].labels]
+        return {"planned": len(mine), "done": len([o for o in mine if o.outcome == "done"])}
+
     return {
         "planned": len(planned),
         "done": len(done),
+        "analytics": by("analytics"),
+        "qa": by("dm-qa"),
         "open_list": [{"key": o.key, "title": o.summary, "url": f"{jira_url}/browse/{o.key}",
                        "assignee": o.assignee, "status": o.status}
                       for o in planned if o.outcome != "done"],

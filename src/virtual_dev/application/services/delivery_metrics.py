@@ -21,6 +21,7 @@ Pure computation, no I/O. Definitions follow Confluence «Метрики ком�
 
 from __future__ import annotations
 
+import re
 import statistics
 from collections import defaultdict
 from datetime import UTC, date, datetime, timedelta, timezone
@@ -38,6 +39,7 @@ MSK = timezone(timedelta(hours=3))
 URGENT_PRIORITIES = ("Blocker", "Critical")
 BUG_TYPES = ("Ошибка", "Bug")
 SUP_LABEL = "dmp-sup"
+BUS_LABEL = "dmp-bus"
 TECH_LABEL = "dmp-tech"
 
 PROD_BUG_LABEL = "dm-prod-bug"
@@ -55,7 +57,7 @@ BACKLOG_READY_JQL = (
 )
 # Tech debt and support, open now or closed in the last ~1.5 years (history).
 DEBT_JQL = (
-    "project in (DM, BOTS) AND labels in (dmp-tech, dmp-sup) "
+    "project in (DM, BOTS) AND labels in (dmp-tech, dmp-sup, dmp-bus) "
     "AND (resolution = Unresolved OR resolved >= -550d)"
 )
 EVENNESS_NORM_PCT = 10.0
@@ -307,6 +309,58 @@ def backlog_depth(ready: dict[str, IssueDetail], velocities: list[float],
 
 
 # ------------------------------------------------------------ tech debt / support
+_QUARTER_RE = re.compile(r"(\d\d)\s*Q([1-4])", re.IGNORECASE)
+
+
+def quarter_label(sprint_name: str) -> str | None:
+    """«26 Q4 S5 (30.11 - 13.12)» -> «26q4», the label of the challenge's business issues."""
+    m = _QUARTER_RE.search(sprint_name or "")
+    return f"{m.group(1)}q{m.group(2)}" if m else None
+
+
+def _quarter_end(label: str) -> datetime:
+    year, q = 2000 + int(label[:2]), int(label[3])
+    return datetime(year + (q == 4), 1 if q == 4 else 3 * q + 1, 1, tzinfo=MSK)
+
+
+def challenge_backlog(raw: list[dict[str, Any]], *, sprint: dict[str, Any],
+                      sprints: list[dict[str, Any]], at: datetime) -> dict[str, Any] | None:
+    """Business issues of the quarter's challenge (labels dmp-bus and «26q4») burning down.
+
+    The quarter starts when its first sprint is started (after the planning); by the
+    quarter's end nothing should be left. Expected at ``at`` = issues at the start x
+    share of the quarter still ahead.
+    """
+    label = quarter_label(str(sprint.get("name") or ""))
+    if label is None:
+        return None
+    starts = [_parse(s.get("activatedDate") or s.get("startDate")) for s in sprints
+              if quarter_label(str(s.get("name") or "")) == label]
+    starts = [s for s in starts if s is not None]
+    if not starts:
+        return None
+    q_start, q_end = min(starts), _quarter_end(label)
+    mine = []
+    for issue in raw:
+        f = issue.get("fields") or {}
+        labels = {str(x).lower() for x in f.get("labels") or []}
+        if BUS_LABEL in labels and label in labels:
+            mine.append((_parse(f.get("created")), _parse(f.get("resolutiondate"))))
+
+    def open_at(moment: datetime) -> int:
+        return len([1 for c, r in mine if c is not None and c < moment and (r is None or r >= moment)])
+
+    start_n = open_at(q_start)
+    left = max((q_end - at).total_seconds(), 0) / max((q_end - q_start).total_seconds(), 1)
+    return {
+        "label": label,
+        "start": start_n,
+        "open": open_at(at) if mine else None,
+        "added": len([1 for c, _r in mine if c is not None and q_start <= c < at]),
+        "expected": round(start_n * min(left, 1.0), 1),
+    }
+
+
 def debt_backlog(raw: list[dict[str, Any]], at: datetime) -> dict[str, Any]:
     """Open dmp-tech / dmp-sup issues at a moment, and their median age in days."""
     out: dict[str, Any] = {}
