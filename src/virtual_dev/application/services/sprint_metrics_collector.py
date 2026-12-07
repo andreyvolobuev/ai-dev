@@ -64,7 +64,7 @@ from virtual_dev.infrastructure.db.models import SprintMetricsRow
 _MSK = timezone(timedelta(hours=3))
 
 # Bump when the computation changes: closed sprints get recomputed once.
-METRICS_VERSION = 20
+METRICS_VERSION = 21
 FINAL_AFTER = timedelta(days=1)  # a closed sprint is recounted for a day, then frozen
 
 _REPORT_BUCKETS = (
@@ -408,7 +408,8 @@ class SprintMetricsCollector:
                     self._client.search_details,
                     BUGS_JQL.format(start=window[0].isoformat(), end=(window[1] + timedelta(days=1)).isoformat()),
                 )
-                out["bugs"] = bugs(found, start=start_dt, end=end_dt, now=now, jira_url=self._jira_url)
+                out["bugs"] = bugs(found, start=start_dt, end=end_dt, now=now, jira_url=self._jira_url,
+                                  sprint_id=sprint.id)
             except Exception:
                 logger.exception("sprint metrics: bugs failed for {}", sprint.name)
             at_debt = now if active else end_dt

@@ -301,6 +301,11 @@ def test_bugs_open_at_the_sprint_end() -> None:
                                  resolved=datetime(2026, 12, 3, tzinfo=UTC))}
     r = bugs(found, start=start, end=end, now=datetime(2026, 12, 6, tzinfo=UTC), jira_url="j")
     assert r["open"] == 1  # still open on 30.11, closed later
+    assert r["open_list"][0]["in_sprint"] == "нет"
+    found["DM-1"] = IssueDetail(key="DM-1", issuetype="Ошибка", created=datetime(2026, 11, 1, tzinfo=UTC),
+                                sprint_ids=(7, 8))
+    r = bugs(found, start=start, end=end, now=datetime(2026, 11, 20, tzinfo=UTC), jira_url="j", sprint_id=8)
+    assert r["open_list"][0]["in_sprint"] == "да"
 
 
 def test_next_sprint_sp() -> None:

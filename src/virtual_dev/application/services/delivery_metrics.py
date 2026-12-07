@@ -141,6 +141,7 @@ def bug_kind(d: IssueDetail) -> str:
 
 def bugs(
     found: dict[str, IssueDetail], *, start: datetime, end: datetime, now: datetime, jira_url: str,
+    sprint_id: int | None = None,
 ) -> dict[str, Any]:
     """Bugs created in [start, end): on prod and from QA; fix time of prod bugs."""
     created: list[dict[str, Any]] = []
@@ -180,7 +181,8 @@ def bugs(
         # Open at the sprint's end (now, while it runs): a bug closed later still counts.
         at = min(now, end)
         if d.created is not None and d.created < at and (d.resolved is None or d.resolved >= at):
-            open_now.append({**row, "age_wd": _wd_between(d.created, at)})
+            in_sprint = "да" if sprint_id is not None and sprint_id in d.sprint_ids else "нет"
+            open_now.append({**row, "age_wd": _wd_between(d.created, at), "in_sprint": in_sprint})
     return {
         "prod": prod,
         "prod_urgent": urgent,
