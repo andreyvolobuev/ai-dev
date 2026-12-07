@@ -179,6 +179,7 @@ def scope_changes(
             "added_at": when[:16].replace("T", " "),
             "assignee": o.assignee,
             "priority": d.priority,
+            "status": d.status,
             "kind": o.kind,
             "sp": o.sp_initial,
             "outcome": o.outcome,
