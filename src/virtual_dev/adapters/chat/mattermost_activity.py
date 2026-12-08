@@ -8,6 +8,7 @@ users. Plain ``requests`` with the bot token, like the GitLab/Jira readers.
 from __future__ import annotations
 
 import re
+import time
 from datetime import datetime
 from typing import Any
 
@@ -17,6 +18,9 @@ from virtual_dev.adapters.task_tracker.jira import _install_retry_adapter
 
 _TIMEOUT = 60
 _PAGE = 200
+
+
+_RESYNC_MS = 120_000  # overlap of incremental reads: clocks and slow writes
 
 
 class ChannelUnavailableError(RuntimeError):
@@ -40,6 +44,8 @@ class MattermostActivityClient:
         self._session = session
         self._team_id = ""
         self._channel_ids: dict[str, str] = {}
+        # channel id -> {"from": ms the history is complete from, "synced": ms, "posts": {...}}
+        self._cache: dict[str, dict[str, Any]] = {}
 
     @property
     def base_url(self) -> str:
@@ -72,6 +78,19 @@ class MattermostActivityClient:
         """
         cid = self.channel_id(channel)
         since_ms = int(since.timestamp() * 1000)
+        now_ms = int(time.time() * 1000)
+        cached = self._cache.get(cid)
+        if cached is not None and cached["from"] <= since_ms:
+            # Only what changed since the last read (new posts, edits, reactions: a reaction
+            # moves the post's update_at): one cheap call instead of paging a busy channel.
+            data = self._get(f"/channels/{cid}/posts", {"since": cached["synced"] - _RESYNC_MS})
+            for pid, p in (data.get("posts") or {}).items():
+                if p.get("delete_at"):
+                    cached["posts"].pop(pid, None)
+                else:
+                    cached["posts"][pid] = p
+            cached["synced"] = now_ms
+            return {pid: p for pid, p in cached["posts"].items() if int(p.get("create_at") or 0) >= since_ms}
         out: dict[str, dict[str, Any]] = {}
         for page in range(max_pages):
             data = self._get(f"/channels/{cid}/posts", {"page": page, "per_page": _PAGE})
@@ -86,6 +105,7 @@ class MattermostActivityClient:
             oldest = posts.get(order[-1]) or {}
             if int(oldest.get("create_at") or 0) < since_ms:
                 break
+        self._cache[cid] = {"from": since_ms, "synced": now_ms, "posts": dict(out)}
         return out
 
     def thread(self, post_id: str) -> dict[str, dict[str, Any]]:

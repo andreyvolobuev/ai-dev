@@ -368,3 +368,41 @@ def test_duty_now() -> None:
     assert dm.duty_now([task("DM-1", "an.volobuev")], thread, ["a", "b"], **kw)["reason"] == "в группе 2 человек"
     assert dm.duty_now([task("DM-1", "k.klimovskikh")], thread, ["k.klimovskikh"], **kw)["reason"] == \
         "взял an.volobuev, задача на k.klimovskikh"
+
+
+def test_posts_since_reads_only_changes_the_second_time() -> None:
+    from virtual_dev.adapters.chat.mattermost_activity import MattermostActivityClient
+
+    calls = []
+
+    class Resp:
+        def __init__(self, data: dict) -> None:
+            self.status_code, self._d = 200, data
+
+        def raise_for_status(self) -> None: ...
+
+        def json(self) -> dict:
+            return self._d
+
+    now = datetime.now(MSK)
+    old = {"id": "a", "create_at": ms(now - timedelta(days=1)), "message": "x"}
+
+    class Session:
+        headers: dict = {}
+
+        def get(self, url: str, params=None, timeout=None) -> Resp:
+            calls.append(params)
+            if "/channels/name/" in url or "/teams/name/" in url:
+                return Resp({"id": "cid"})
+            if params and "since" in params:
+                return Resp({"order": ["a", "b"], "posts": {
+                    "a": old | {"metadata": {"reactions": [{"emoji_name": "eyes"}]}},
+                    "b": {"id": "b", "create_at": ms(now), "message": "new"}}})
+            return Resp({"order": ["a"], "posts": {"a": old}})
+
+    mm = MattermostActivityClient(url="https://mm", token="t", session=Session())
+    first = mm.posts_since("ch", now - timedelta(days=2))
+    second = mm.posts_since("ch", now - timedelta(days=2))
+    assert set(first) == {"a"} and set(second) == {"a", "b"}
+    assert second["a"]["metadata"]["reactions"][0]["emoji_name"] == "eyes"  # the reaction came with the change
+    assert "since" in calls[-1]
