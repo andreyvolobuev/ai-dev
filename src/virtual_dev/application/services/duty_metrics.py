@@ -50,7 +50,8 @@ REACTION_EMOJI = (TAKEN_EMOJI, *STATUS_EMOJI)
 # The reaction rule of the duty process (status emoji only) applies to alerts from this moment.
 STATUS_RULE_SINCE = datetime(2026, 12, 14, tzinfo=timezone(timedelta(hours=3)))
 HANG_AFTER_DAYS = 1.0  # taken (👀) and no final status for more than a working day: «взят и висит»
-STATE_ORDER = {"взят и висит": 0, "не взят": 1, "в работе": 2}
+STATE_ORDER = {"не взят": 0, "взят и висит": 1, "в работе": 2}
+CONSTRUCTION = "construction"
 
 
 def _greeder_error(p: dict[str, Any]) -> bool:
@@ -362,9 +363,14 @@ def alert_stats(
     channels: dict[str, dict[str, dict[str, Any]]], *, start: datetime, end: datetime, now: datetime,
     bot_ids: set[str], usernames: dict[str, str], base_url: str, team_name: str,
     schedule: DutySchedule | None = None, rules: dict[str, ChannelRule] | None = None,
-    status_since: datetime = STATUS_RULE_SINCE,
+    status_since: datetime = STATUS_RULE_SINCE, task_closed: dict[str, bool] | None = None,
 ) -> dict[str, Any]:
-    """Alerts in the duty channels: reaction in time, states of unfinished ones, noise."""
+    """Alerts in the duty channels: reaction in time, states of unfinished ones, noise.
+
+    ``task_closed``: issue key -> closed, for keys found in the alerts' threads: an alert
+    under 🚧 whose thread has no task or only closed ones is «стройка без задачи»."""
+    task_closed = task_closed or {}
+    no_task_list: list[dict[str, Any]] = []
     schedule = schedule or DutySchedule()
     rules = rules if rules is not None else RULES
     waits: list[float] = []
@@ -408,6 +414,8 @@ def alert_stats(
                 pending += 1  # the deadline has not passed yet: not judged yet
             in_time += ok
             final, _f = _emoji_by_person(p, STATUS_EMOJI, is_person)
+            checked, _c = _emoji_by_person(p, ("white_check_mark", "heavy_check_mark"), is_person)
+            built, _b = _emoji_by_person(p, (CONSTRUCTION,), is_person)
             eyes, taker = _emoji_by_person(p, (TAKEN_EMOJI,), is_person)
             gone = ":done:" in str(p.get("message") or "")
             if taker:
@@ -422,6 +430,12 @@ def alert_stats(
             }
             if not ok and due_passed:
                 late.append(row)
+            if built is not None and checked is None:
+                keys = sorted({k for x in [p, *thread] for k in _TASK_RE.findall(str(x.get("message") or ""))})
+                known = [k for k in keys if k in task_closed]
+                if not keys or (known and all(task_closed[k] for k in known) and len(known) == len(keys)):
+                    no_task_list.append({**row, "tasks": ", ".join(keys),
+                                         "why": "задачи закрыты" if keys else "нет задачи в треде"})
             state = ""
             hang_days: float | None = None
             if final is None and eyes is not None:
@@ -450,8 +464,11 @@ def alert_stats(
             stale = age > STALE_DAYS and not task
             if stale:
                 unhandled.append({**row, "age_days": round(age, 1)})
+            due_wh = round(norm - wh, 2) if state == "не взят" else None
             open_list.append({
-                **row, "state": state, "age_days": round(age, 1), "task": "да" if task else "нет",
+                **row, "state": state, "due_wh": due_wh,
+                "due": "" if due_wh is None else (
+                    f"осталось {fmt_wh(due_wh)}" if due_wh >= 0 else f"просрочен на {fmt_wh(-due_wh)}"), "age_days": round(age, 1), "task": "да" if task else "нет",
                 "taken_by": usernames.get(taker, "") if taker else "",
                 "taken_at": eyes.astimezone(MSK).strftime("%Y-%m-%d %H:%M") if eyes else "",
                 "hang_days": hang_days, "gone": "да" if gone else "нет",
@@ -476,7 +493,10 @@ def alert_stats(
         "taken_by": taken_by,
         "late_list": sorted(late, key=lambda r: r["created"], reverse=True)[:300],
         "stale_list": sorted(unhandled, key=lambda r: -r["age_days"])[:300],
-        "no_status_list": sorted(open_list, key=lambda r: (STATE_ORDER[r["state"]], -r["age_days"]))[:300],
+        "no_status_list": sorted(open_list, key=lambda r: (
+            STATE_ORDER[r["state"]], r["due_wh"] if r["due_wh"] is not None else 0, -r["age_days"]))[:300],
+        "construction_no_task": len(no_task_list),
+        "construction_no_task_list": sorted(no_task_list, key=lambda r: r["created"])[:300],
     }
 
 

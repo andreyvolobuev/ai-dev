@@ -26,16 +26,19 @@ from virtual_dev.adapters.task_tracker.jira_sprint_reports import (
 )
 from virtual_dev.application.services import duty_metrics
 from virtual_dev.application.services.delivery_metrics import (
+    ALERT_TASK_FIELDS,
+    ALERT_TASKS_JQL,
     BACKLOG_READY_JQL,
-    flow_times,
     BUGS_JQL,
     DEBT_JQL,
+    alert_tasks,
     backlog_depth,
     bugs,
     burndown_evenness,
     challenge_backlog,
     debt_backlog,
     estimate_accuracy,
+    flow_times,
     punted_by_status,
 )
 from virtual_dev.application.services.process_metrics import (
@@ -170,6 +173,8 @@ class SprintMetricsCollector:
         self._retro: dict[str, Any] = {}
         self._future: list[dict[str, Any]] = []
         self._team_raw: list[dict[str, Any]] = []
+        self._alert_raw: list[dict[str, Any]] = []
+        self._alert_in_sprint: set[str] = set()
         self._client = client
         self._session_factory = session_factory
         self._board_id = board_id
@@ -270,6 +275,7 @@ class SprintMetricsCollector:
         except Exception:
             logger.exception("sprint metrics: tech debt backlog failed")
             self._debt_raw = []
+        await self._load_alert_tasks()
         await self._load_chat(todo)
         computed = 0
         for sprint_raw in todo:
@@ -427,6 +433,9 @@ class SprintMetricsCollector:
             out["punted"] = punted_by_status(metrics.issues, details, at=at_punt, jira_url=self._jira_url)
             out["flow"] = flow_times(metrics.issues, details, start=start_dt, end=end_dt, now=now)
             out.update(self._chat_metrics(start_dt, end_dt, now))
+            tasks = self._alert_tasks(start_dt, end_dt, now)
+            if tasks is not None:
+                out["alert_tasks"] = tasks
             await self._poker_titles(out)
         out["zero_sp_plan"] = zero_sp_plan(metrics.issues, details, self._jira_url)
         out["estimate"] = estimate_accuracy(metrics.issues, details, hours_per_sp=6.0, jira_url=self._jira_url)
@@ -458,6 +467,55 @@ class SprintMetricsCollector:
                 logger.exception("sprint metrics: {} failed", name)
         out["snapshot_at"] = now.isoformat()
         return out
+
+    async def _load_alert_tasks(self) -> None:
+        """Tasks opened for alerts (dm-alert), once per tick, and which are in an open sprint."""
+        try:
+            self._alert_raw = await asyncio.to_thread(self._client.raw_search, ALERT_TASKS_JQL, ALERT_TASK_FIELDS)
+            in_sprint = await asyncio.to_thread(
+                self._client.raw_search, "labels = dm-alert AND sprint in openSprints()", ["summary"])
+            self._alert_in_sprint = {str(i.get("key")) for i in in_sprint}
+        except Exception:
+            logger.exception("sprint metrics: alert tasks failed")
+            self._alert_raw, self._alert_in_sprint = [], set()
+
+    def _alert_tasks(self, start: datetime, end: datetime, now: datetime) -> dict[str, Any] | None:
+        if not self._alert_raw:
+            return None
+        return alert_tasks(self._alert_raw, start=start, end=end, now=now, jira_url=self._jira_url,
+                           in_sprint=self._alert_in_sprint)
+
+    async def refresh_alerts(self) -> dict[str, int]:
+        """Alerts, reactions and alert tasks of the running sprint only: the duty's queue is
+        refreshed more often than the rest of the dashboard. Skipped while a full run goes."""
+        if self._mm is None or self._lock.locked():
+            return {"alerts": 0}
+        async with self._lock:
+            raw = await asyncio.to_thread(self._client.board_sprints, self._board_id)
+            team_raw = [s for s in raw if self._name_re.search(str(s.get("name") or ""))]
+            active = [s for s in team_raw if str(s.get("state")).lower() == "active"]
+            window = self._window(active[0]) if active else None
+            if window is None:
+                return {"alerts": 0}
+            self._team_raw = team_raw
+            await self._load_alert_tasks()
+            await self._load_chat(active)
+            now = datetime.now(UTC)
+            start_dt = datetime(window[0].year, window[0].month, window[0].day, tzinfo=_MSK)
+            end_dt = datetime(window[1].year, window[1].month, window[1].day, tzinfo=_MSK) + timedelta(days=1)
+            fresh = self._chat_metrics(start_dt, end_dt, now)
+            tasks = self._alert_tasks(start_dt, end_dt, now)
+            if tasks is not None:
+                fresh["alert_tasks"] = tasks
+            if not fresh:
+                return {"alerts": 0}
+            sid = int(active[0]["id"])
+            async with session_scope(self._session_factory) as session:
+                row = await session.get(SprintMetricsRow, sid)
+                if row is None:
+                    return {"alerts": 0}
+                row.process_json = {**(row.process_json or {}), **fresh, "alerts_at": now.isoformat()}
+            return {"alerts": 1}
 
     # -- Mattermost: requests and alerts ---------------------------------
     async def _load_chat(self, todo: list[dict[str, Any]]) -> None:
@@ -511,6 +569,24 @@ class SprintMetricsCollector:
         except Exception:
             logger.exception("sprint metrics: mattermost users failed")
             return
+        task_closed: dict[str, bool] = {}
+        keys = sorted({
+            k for name, posts in channels.items() if name in self._duty_channels
+            for root in posts.values()
+            if not root.get("root_id") and any(
+                rc.get("emoji_name") == duty_metrics.CONSTRUCTION
+                for rc in ((root.get("metadata") or {}).get("reactions") or []))
+            for x in [root, *(q for q in posts.values() if q.get("root_id") == root.get("id"))]
+            for k in duty_metrics._TASK_RE.findall(str(x.get("message") or ""))
+        })
+        for i in range(0, len(keys), 100):
+            try:
+                found = await asyncio.to_thread(
+                    self._client.raw_search, f"key in ({', '.join(keys[i:i + 100])})", ["resolutiondate"])
+                task_closed.update({str(x.get("key")): bool((x.get("fields") or {}).get("resolutiondate"))
+                                    for x in found})
+            except Exception:
+                logger.warning("sprint metrics: task keys of alerts failed")
         schedule = duty_metrics.DutySchedule()
         try:
             raw = await asyncio.to_thread(self._client.raw_search, DUTY_LABEL_JQL, ["assignee", "reporter", "created"])
@@ -531,6 +607,7 @@ class SprintMetricsCollector:
             "channels": channels,
             "loaded_since": loaded_since,
             "schedule": schedule,
+            "task_closed": task_closed,
             "unavailable": unavailable,
             "krus": krus,
             "team_ids": set(team_ids.values()),
@@ -561,7 +638,8 @@ class SprintMetricsCollector:
         duty = {k: v for k, v in c["channels"].items()
                 if k in self._duty_channels and c["loaded_since"].get(k, end) <= start}
         if duty:
-            out["alerts"] = duty_metrics.alert_stats(duty, start=start, end=end, now=now, **common)
+            out["alerts"] = duty_metrics.alert_stats(duty, start=start, end=end, now=now,
+                                                     task_closed=c.get("task_closed"), **common)
             out["alerts"]["unavailable"] = [x for x in c["unavailable"] if x in self._duty_channels]
             out["alerts"]["duty_started"] = self._duty_start is not None and end.date() > self._duty_start
             shifts: dict[str, int] = {}

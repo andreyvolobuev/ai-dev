@@ -194,6 +194,8 @@ class Settings(BaseSettings):
     # helper sprints (Challenge tasks, etc.) are ignored.
     sprint_metrics_name_regex: str = r"^\d{2} Q\d S\d+ \("
     sprint_metrics_poll_interval_seconds: int = 3600
+    # The duty's queue (alerts, reactions, alert tasks of the running sprint) is refreshed more often.
+    sprint_metrics_alerts_interval_seconds: int = 1800
     # Team members whose time, MRs and availability are measured (Jira
     # logins == GitLab usernames). Explicit list: the Jira group is wrong.
     sprint_metrics_team: str = (

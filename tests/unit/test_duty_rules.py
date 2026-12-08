@@ -127,3 +127,92 @@ def test_duty_by_person() -> None:
     rows = duty_by_person(proc)
     assert rows == [{"assignee": "a", "shifts": 1, "alerts": 4, "in_time_pct": 75.0, "not_taken": 1,
                      "hanging": 0, "taken": 2, "requests_pct": 100.0}]
+
+
+def test_due_for_an_alert_outside_working_hours() -> None:
+    # Came at 08:00 MSK (off hours of a Moscow duty): 2 working hours from 10:00.
+    t = datetime(2026, 12, 15, 8, 0, tzinfo=MSK)
+    posts = [alert("a", t)]
+    row = run(posts, now=datetime(2026, 12, 15, 9, 30, tzinfo=MSK))["no_status_list"][0]
+    assert row["state"] == "не взят" and row["due_wh"] == 2.0 and row["due"] == "осталось 2 ч 00 мин"
+    row = run(posts, now=datetime(2026, 12, 15, 11, 15, tzinfo=MSK))["no_status_list"][0]
+    assert row["due"] == "осталось 0 ч 45 мин"
+    late = run(posts, now=datetime(2026, 12, 15, 12, 30, tzinfo=MSK))
+    assert late["no_status_list"][0]["due"] == "просрочен на 0 ч 30 мин" and late["not_taken"] == 1
+    # The queue: not taken by time left (late first), then hanging, then in work
+    fresh = alert("b", datetime(2026, 12, 15, 12, 0, tzinfo=MSK))
+    took = alert("c", t, reactions=[(ME, "eyes", t)])
+    order = [r["url"].rsplit("/", 1)[1] for r in run([*posts, fresh, took], now=datetime(
+        2026, 12, 15, 12, 30, tzinfo=MSK))["no_status_list"]]
+    assert order == ["a", "b", "c"]
+
+
+def test_construction_without_a_task() -> None:
+    t = datetime(2026, 12, 15, 11, 0, tzinfo=MSK)
+    built = [(ME, "eyes", t), (ME, "construction", t)]
+    posts = [
+        alert("open", t, reactions=built), reply("r1", "open", t, user=ME) | {"message": "DM-1"},
+        alert("done", t, reactions=built), reply("r2", "done", t, user=ME) | {"message": "BOTS-2"},
+        alert("none", t, reactions=built),
+        alert("closed", t, reactions=[*built, (ME, "white_check_mark", t)]),
+    ]
+    r = dm.alert_stats({"data-mining-alerts": {p["id"]: p for p in posts}},
+                       start=datetime(2026, 12, 14, tzinfo=MSK), end=datetime(2026, 12, 28, tzinfo=MSK),
+                       now=t + timedelta(hours=2), bot_ids={BOT}, usernames=NAMES, base_url="m", team_name="t",
+                       task_closed={"DM-1": False, "BOTS-2": True})
+    got = {x["url"].rsplit("/", 1)[1]: x["why"] for x in r["construction_no_task_list"]}
+    assert got == {"done": "задачи закрыты", "none": "нет задачи в треде"} and r["construction_no_task"] == 2
+
+
+def test_alert_tasks() -> None:
+    from virtual_dev.application.services.delivery_metrics import alert_tasks
+
+    def issue(key: str, created: str, resolved: str | None = None, labels=("dmp-sup", "dm-alert")) -> dict:
+        return {"key": key, "fields": {"labels": list(labels), "created": created, "resolutiondate": resolved,
+                                       "summary": key, "status": {"name": "To Do"}, "components": [{"name": "krus"}],
+                                       "description": "Алерт: https://mm.2gis.one/2gis/pl/abc123 подробности"}}
+
+    raw = [issue("DM-1", "2026-12-01T10:00:00.000+0300"),
+           issue("DM-2", "2026-12-15T10:00:00.000+0300", "2026-12-16T10:00:00.000+0300"),
+           issue("DM-3", "2026-12-15T10:00:00.000+0300"),
+           issue("DM-4", "2026-12-15T10:00:00.000+0300", labels=("dm-duty", "dm-alert"))]
+    r = alert_tasks(raw, start=datetime(2026, 12, 14, tzinfo=MSK), end=datetime(2026, 12, 28, tzinfo=MSK),
+                    now=datetime(2026, 12, 20, tzinfo=MSK), jira_url="j", in_sprint={"DM-3"})
+    assert (r["created"], r["closed"], r["open"]) == (2, 1, 2)
+    assert [x["key"] for x in r["open_list"]] == ["DM-1", "DM-3"]  # oldest first
+    assert r["open_list"][0]["thread"] == "https://mm.2gis.one/2gis/pl/abc123"
+    assert r["open_list"][1]["where"] == "в спринте" and r["open_list"][0]["where"] == "в бэклоге"
+
+
+def test_alert_tasks_tile_norm_steps() -> None:
+    from types import SimpleNamespace
+
+    from virtual_dev.presentation.web import flow_metrics as fm
+
+    def row(name: str, n: int | None, state: str = "closed") -> SimpleNamespace:
+        proc = {"alert_tasks": {"open": n}} if n is not None else {}
+        return SimpleNamespace(name=name, state=state, process_json=proc,
+                               developers_json=[], unplanned_json=[], sprint_id=name)
+
+    orig, orig_p = fm.process_row, fm.pipeline_row
+    fm.process_row = lambda r: {"alert_tasks_open": (r.process_json.get("alert_tasks") or {}).get("open")}
+    fm.pipeline_row = lambda r, *_: {}
+    try:
+        def tile(rows: list) -> dict:
+            return fm.alert_tasks_tile(rows[-1], fm.Baseline(rows, rows[-1]))
+        # 1. previous quarter's median (2), not the last sprints (9, 11)
+        rows = [row("26 Q3 S1", 1), row("26 Q3 S2", 2), row("26 Q3 S3", 3),
+                row("26 Q4 S1", 9), row("26 Q4 S2", 11), row("26 Q4 S3", 5, "active")]
+        t = tile(rows)
+        assert t["label"] == "5" and t["norm"] == "норма: до 2" and t["status"] == 2
+        # 2. no data in the previous quarter: median of the last 6 closed sprints
+        rows = [row("26 Q3 S1", None), row("26 Q4 S1", 4), row("26 Q4 S2", 6), row("26 Q4 S3", 5, "active")]
+        assert tile(rows)["norm"] == "норма: до 5" and tile(rows)["status"] == 0
+        # 3. one closed sprint: not above what was open at its end
+        rows = [row("26 Q4 S1", 3), row("26 Q4 S2", 5, "active")]
+        assert tile(rows)["norm"] == "норма: до 3" and tile(rows)["status"] != 0
+        # the very first sprint: nothing to compare with, grey
+        rows = [row("26 Q4 S1", 5, "active")]
+        assert tile(rows)["status"] == 3 and tile(rows)["label"] == "5"
+    finally:
+        fm.process_row, fm.pipeline_row = orig, orig_p

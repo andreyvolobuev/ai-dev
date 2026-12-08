@@ -174,6 +174,23 @@ def duty_by_person(proc: dict[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
+def alert_tasks_tile(cur: Any, base: Baseline) -> dict[str, Any]:
+    """«Задачи по алертам»: tasks open now (end of the chosen sprint), not above usual: the
+    previous quarter's median, else the median of the last 6 closed sprints (one closed
+    sprint = the previous one); nothing to compare with - grey."""
+    v = _num(((cur.process_json or {}).get("alert_tasks") or {}).get("open")) if cur is not None else None
+    key = "alert_tasks_open"
+    status = base.status(v, key) if v is not None else None
+    text = _fmt(v, "шт") if v is not None else "-"
+    return {
+        "chart": "Задачи по алертам", "metric": "Открыто сейчас", "name": "Открыто сейчас, шт",
+        "value": v, "median": text, "last": text, "last_sprint": _short(cur.name) if cur is not None else "",
+        "label": text, "arrow": NBSP, "arrow_status": GREY,
+        "norm": _norm_line(base.norm(key) if base.value(key) is not None else "", None),
+        "status": GREY if status is None else status,
+    }
+
+
 def balance_row(t: dict[str, Any]) -> dict[str, Any]:
     """«bus / sup / tech» shares of SP in one tile, coloured by the worst gap from 50/30/20."""
     shares = [_num(t.get(f"{k}_pct")) for k, _n in BALANCE_NORM]
@@ -245,6 +262,7 @@ TILE_NAMES: list[tuple[str, str]] = [
     ("Выполнение QA", "Выполнение QA"),
     ("Бизнес в бэклоге", "Бизнес в бэклоге"),
     ("Алерты взяты и висят", "Висят"),
+    ("Стройка без задачи", "Стройка без задачи"),
 ]
 TILE_COLORS = {OK: "#73BF69", WATCH: "#FF9830", BAD: "#F2495C", None: "#6e6e6e"}
 
@@ -326,7 +344,7 @@ TILE_DIRS: list[Direction] = [
     "down", "down", "up", "down",
     "down", "down", "down", "up", "down", "down", "down",
     "down", "up", "up", "down", "down", "down", "down", "down", "down",
-    "up", "down", "down", "down", (80, 100), "down", "down",
+    "up", "down", "down", "down", (80, 100), "down", "down", "down",
 ]
 
 
@@ -598,6 +616,10 @@ def process_row(row: SprintMetricsRow) -> dict[str, Any]:
         "alerts_not_taken": alerts.get("not_taken"),
         "alerts_hanging": alerts.get("hanging"),
         "krus_open": proc.get("krus_open"),
+        "alert_tasks_created": (proc.get("alert_tasks") or {}).get("created"),
+        "alert_tasks_closed": (proc.get("alert_tasks") or {}).get("closed"),
+        "alert_tasks_open": (proc.get("alert_tasks") or {}).get("open"),
+        "construction_no_task": alerts.get("construction_no_task"),
         "sprint": _short(row.name),
         "state": row.state,
         "first_response_p75": rv.get("first_response_p75"),
@@ -906,6 +928,11 @@ def sprint_kpi(rows: list[SprintMetricsRow], cur: SprintMetricsRow) -> list[dict
             out.append(_row("Дежурство", "Алерты взяты и висят", al.get("hanging"), "шт", "0",
                             duty(_zero(al.get("hanging"))),
                             "Взяты (👀), но больше рабочего дня без ✅ или 🚧. Список внизу"))
+        if al.get("construction_no_task") is not None:
+            out.append(_row("Дежурство", "Стройка без задачи", al.get("construction_no_task"), "шт", "0",
+                            duty(_zero(al.get("construction_no_task"))),
+                            "Алерты с 🚧 без ✅, в треде которых нет задачи DM или BOTS или все задачи "
+                            "уже закрыты. Список внизу"))
         out.append(_row("Дежурство", "Алертов в неделю", al.get("per_week"), "шт", usual_norm("alerts_per_week"),
                         duty(not_above_usual(al.get("per_week"), "alerts_per_week")),
                         f"Шум в каналах дежурного. Обычно {usual('alerts_per_week')}. По каналам: "
@@ -1006,6 +1033,9 @@ TREND_SERIES: list[tuple[str, str, str, str, str]] = [
     ("Алерты", "Не взяты", "t", "alerts_not_taken", "шт"),
     ("Алерты", "Висят", "t", "alerts_hanging", "шт"),
     ("Алерты без канала", "Без канала", "t", "krus_open", "шт"),
+    ("Задачи по алертам", "Создано", "t", "alert_tasks_created", "шт"),
+    ("Задачи по алертам", "Закрыто", "t", "alert_tasks_closed", "шт"),
+    ("Задачи по алертам", "Открыто на конец", "t", "alert_tasks_open", "шт"),
     ("Алерты: реакция", "В срок", "t", "alerts_in_time_pct", "%"),
 ]
 
@@ -1097,6 +1127,9 @@ MEDIAN_RULES: dict[str, tuple[str, Rule | None]] = {
     "alerts_not_taken": ("0", _range(lambda x: x == 0, lambda x: x <= 2)),
     "alerts_hanging": ("0", _range(lambda x: x == 0, lambda x: x <= 2)),
     "krus_open": ("0", _range(lambda x: x == 0, lambda x: x <= 2)),
+    "alert_tasks_created": ("", None),
+    "alert_tasks_closed": ("", None),
+    "alert_tasks_open": ("", None),
     "alerts_in_time_pct": ("от 95%", _range(lambda x: x >= 95, lambda x: x >= 80)),
 }
 def _part(a: str, b: list[str], what: str, times: bool = False) -> Callable[[Medians], str | None]:
@@ -1141,6 +1174,7 @@ MEDIAN_DIRS: dict[str, Direction] = {
     "estimate_accurate_pct": "up", "poker_big_spread": "down",
     "alerts_per_week": "down", "alerts_no_status": "down", "alerts_in_time_pct": "up",
     "alerts_not_taken": "down", "alerts_hanging": "down", "krus_open": "down",
+    "alert_tasks_created": "down", "alert_tasks_closed": "up", "alert_tasks_open": "down",
     "added_sp_pct": "down", "added_done_pct": "up", "unplanned_pct": "down", "other_pct": "down", "status_ip_p85": "down",
     "status_review_p85": "down", "status_test_p85": "down", "wip_per_person": "down",
     "open_age_median": "down",
@@ -1275,7 +1309,11 @@ def build_router(factory: async_sessionmaker[AsyncSession]) -> APIRouter:
         idx = [i for i, r in enumerate(rows) if r.state == "closed"][-n:]
         pipe = [pipeline_row(rows[i], _typical_sp(rows, i)) for i in idx]
         proc = [process_row(rows[i]) for i in idx]
-        return median_tiles(pipe, proc, chart, Baseline(rows, rows[-1] if rows else None))
+        base = Baseline(rows, rows[-1] if rows else None)
+        tiles = [t for t in median_tiles(pipe, proc, chart, base) if t["chart"] != "Задачи по алертам"]
+        if not chart or chart == "Задачи по алертам":
+            tiles.append(alert_tasks_tile(rows[-1] if rows else None, base))
+        return tiles
 
     @router.get("/api/flow/list")
     async def lists(kind: str, sprint: str = "current") -> list[dict[str, Any]]:
@@ -1316,6 +1354,8 @@ def build_router(factory: async_sessionmaker[AsyncSession]) -> APIRouter:
             "alerts_late": (proc.get("alerts") or {}).get("late_list") or [],
             "alerts_stale": (proc.get("alerts") or {}).get("stale_list") or [],
             "alerts_no_status": (proc.get("alerts") or {}).get("no_status_list") or [],
+            "alert_tasks": (proc.get("alert_tasks") or {}).get("open_list") or [],
+            "construction_no_task": (proc.get("alerts") or {}).get("construction_no_task_list") or [],
             "retro_open": (proc.get("retro") or {}).get("open_list") or [],
         }
         if kind not in sources:

@@ -361,6 +361,50 @@ def challenge_backlog(raw: list[dict[str, Any]], *, sprint: dict[str, Any],
     }
 
 
+ALERT_TASK_LABEL = "dm-alert"
+# Tasks the person on duty opens for an alert that cannot be closed at once (dmp-sup + dm-alert).
+ALERT_TASKS_JQL = (
+    "project in (DM, BOTS) AND labels = dm-alert "
+    "AND (resolution = Unresolved OR resolved >= -550d)"
+)
+ALERT_TASK_FIELDS = ["summary", "status", "assignee", "components", "created", "resolutiondate",
+                     "description", "labels"]
+_THREAD_RE = re.compile(r"https?://mm\.2gis\.one/[^\s|\]]+/pl/[a-z0-9]+")
+
+
+def alert_tasks(raw: list[dict[str, Any]], *, start: datetime, end: datetime, now: datetime,
+                jira_url: str, in_sprint: set[str] | None = None) -> dict[str, Any]:
+    """Tasks for alerts (label dm-alert, not the duty shift task): created and closed in the
+    sprint, open at its end (now while it runs); the open ones with the alert's thread."""
+    at = min(now, end)
+    created = closed = 0
+    open_rows: list[dict[str, Any]] = []
+    for issue in raw:
+        f = issue.get("fields") or {}
+        labels = [str(x) for x in f.get("labels") or []]
+        if ALERT_TASK_LABEL not in labels or DUTY_LABEL in labels:
+            continue
+        c, r = _parse(f.get("created")), _parse(f.get("resolutiondate"))
+        if c is None:
+            continue
+        created += start <= c < end
+        closed += r is not None and start <= r < end
+        if c < at and (r is None or r >= at):
+            m = _THREAD_RE.search(str(f.get("description") or ""))
+            key = str(issue.get("key") or "")
+            open_rows.append({
+                "key": key, "url": f"{jira_url}/browse/{key}", "title": f.get("summary") or "",
+                "component": ", ".join(str(x.get("name")) for x in f.get("components") or []),
+                "status": (f.get("status") or {}).get("name") or "",
+                "assignee": (f.get("assignee") or {}).get("name") or UNASSIGNED_LOGIN,
+                "age_days": round((at - c).total_seconds() / 86400, 1),
+                "where": "в спринте" if in_sprint and key in in_sprint else "в бэклоге",
+                "thread": m.group(0) if m else "",
+            })
+    return {"created": created, "closed": closed, "open": len(open_rows),
+            "open_list": sorted(open_rows, key=lambda x: -x["age_days"])}
+
+
 def debt_backlog(raw: list[dict[str, Any]], at: datetime) -> dict[str, Any]:
     """Open dmp-tech / dmp-sup issues at a moment, and their median age in days."""
     out: dict[str, Any] = {}

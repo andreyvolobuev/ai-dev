@@ -245,11 +245,17 @@ def create_app(container: Container, *, start_scheduler: bool = True) -> FastAPI
 
     # Sprint plan/fact metrics for Grafana — plain Jira reads, no LLM.
     sprint_metrics_poller: PollerWorker | None = None
+    sprint_alerts_poller: PollerWorker | None = None
     if container.sprint_metrics_collector is not None:
         sprint_metrics_poller = PollerWorker(
             name="sprint-metrics",
             interval_seconds=container.settings.sprint_metrics_poll_interval_seconds,
             ticks={"collect": container.sprint_metrics_collector.tick},
+        )
+        sprint_alerts_poller = PollerWorker(
+            name="sprint-alerts",
+            interval_seconds=container.settings.sprint_metrics_alerts_interval_seconds,
+            ticks={"alerts": container.sprint_metrics_collector.refresh_alerts},
         )
 
     mm_listener: MmThreadListener | None = None
@@ -338,6 +344,10 @@ def create_app(container: Container, *, start_scheduler: bool = True) -> FastAPI
                 background.append(asyncio.create_task(
                     sprint_metrics_poller.run_forever(), name="sprint-metrics-poller",
                 ))
+            if sprint_alerts_poller is not None:
+                background.append(asyncio.create_task(
+                    sprint_alerts_poller.run_forever(), name="sprint-alerts-poller",
+                ))
             if mm_listener is not None:
                 background.append(asyncio.create_task(
                     mm_listener.run_forever(), name="mm-thread-listener",
@@ -368,6 +378,8 @@ def create_app(container: Container, *, start_scheduler: bool = True) -> FastAPI
             ]
             if sprint_metrics_poller is not None:
                 stop_signals.append(sprint_metrics_poller.stop())
+            if sprint_alerts_poller is not None:
+                stop_signals.append(sprint_alerts_poller.stop())
             if mm_listener is not None:
                 stop_signals.append(mm_listener.stop())
             if mm_catchup_poller is not None:
