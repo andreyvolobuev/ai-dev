@@ -406,3 +406,35 @@ def test_posts_since_reads_only_changes_the_second_time() -> None:
     assert set(first) == {"a"} and set(second) == {"a", "b"}
     assert second["a"]["metadata"]["reactions"][0]["emoji_name"] == "eyes"  # the reaction came with the change
     assert "since" in calls[-1]
+
+
+def test_request_from_a_reply_in_a_thread_and_unreadable_source() -> None:
+    names = {**NAMES, "dino": "core-dino", "cust": "customer"}
+    t = datetime(2026, 12, 8, 11, 27, tzinfo=MSK)  # working time: the answer counts in working hours
+    thread = {
+        "root": {"id": "root", "user_id": "cust", "create_at": ms(t - timedelta(minutes=1)), "message": "Ребята, привет"},
+        "tag": {"id": "tag", "root_id": "root", "user_id": "cust", "create_at": ms(t), "message": "@dm-help "},
+        "ans": {"id": "ans", "root_id": "root", "user_id": OTHER, "create_at": ms(t + timedelta(minutes=23)),
+                "message": "Привет) Источники недоступны"},
+    }
+    cards = {"data-mining-help": {
+        "c1": _card("c1", t, "tag", NEW),
+        "c2": {**_card("c2", t, "gone", TAKEN), "message": "[team-data-mining - Ольга](https://mm.2gis.one/x/pl/gone)\nОбратился Барнаул"},
+    }}
+    r = dm.request_queue(cards, {"tag": thread}, {}, since=t - timedelta(days=30), now=t + timedelta(hours=5),
+                         team_ids={ME, OTHER}, bot_ids={BOT, "dino"}, usernames=names, base_url="https://mm",
+                         team_name="2gis-rd", taken_seen={})
+    by = {row["card"].rsplit("/", 1)[1]: row for row in r["list"]}
+    assert by["c1"]["answer"] == "0 ч 23 мин" and by["c1"]["due"] == "" and by["c1"]["title"] == "Ребята, привет"
+    assert by["c2"]["title"] == "Обратился Барнаул" and by["c2"]["taken_by"] == "Ксения Зацепина"
+
+
+def test_tiles_with_the_same_short_name() -> None:
+    from virtual_dev.presentation.web.flow_metrics import TILE_NAMES, kpi_canvas
+
+    alerts = next(i for i, (p, _s) in enumerate(TILE_NAMES) if p == "Алерты взяты и висят")
+    requests = next(i for i, (p, _s) in enumerate(TILE_NAMES) if p == "Обращения висят")
+    rows = [{"metric": "Обращения висят", "value": "19", "num": 19.0, "norm": "0", "status": 2},
+            {"metric": "Алерты взяты и висят", "value": "0", "num": 0.0, "norm": "0", "status": 0}]
+    c = kpi_canvas(rows)
+    assert c[f"t{requests}_value"].startswith("19") and c[f"t{alerts}_value"].startswith("0")

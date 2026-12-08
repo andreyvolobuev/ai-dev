@@ -273,6 +273,12 @@ def tile_name(metric: str) -> str:
     return next((short for prefix, short in TILE_NAMES if metric.startswith(prefix)), metric)
 
 
+def tile_index(metric: str) -> int | None:
+    """Tile N of a metric: short names repeat in different blocks («Висят» of alerts and of
+    requests), so tiles are matched by the metric's prefix, not by the short name."""
+    return next((i for i, (prefix, _short) in enumerate(TILE_NAMES) if metric.startswith(prefix)), None)
+
+
 # Canvas shows a "set text" placeholder for an empty string: blank fields get a no-break space.
 NBSP = "\u00a0"
 GREY = 3  # no verdict: no data or no norm
@@ -355,18 +361,18 @@ def kpi_canvas(rows: list[dict[str, Any]], prev: list[dict[str, Any]] | None = N
     _arrow / _norm / _status`` per tile N (index in TILE_NAMES). A metric missing this
     sprint gets "-" and status 3 (grey). ``_arrow`` is the trend arrow laid over ``_value``,
     ``_dir`` its colour: 0 = towards the norm, 2 = away from it."""
-    before = {tile_name(r["metric"]): r["num"] for r in prev or []}
-    by_name = {tile_name(r["metric"]): r for r in rows}
+    before = {tile_index(r["metric"]): r["num"] for r in prev or []}
+    by_idx = {tile_index(r["metric"]): r for r in rows}
     out: dict[str, Any] = {}
     for idx, (_prefix, short) in enumerate(TILE_NAMES):
         k = f"t{idx}"
-        r = by_name.get(short)
+        r = by_idx.get(idx)
         out[f"{k}_name"] = short
         if r is None:
             out.update({f"{k}_value": "-", f"{k}_arrow": NBSP, f"{k}_norm": NBSP, f"{k}_status": 3,
                         f"{k}_dir": GREY})
             continue
-        old, new = r["num_before"] if "num_before" in r else before.get(short), r["num"]
+        old, new = r["num_before"] if "num_before" in r else before.get(idx), r["num"]
         out[f"{k}_value"], out[f"{k}_arrow"] = with_arrow(r["value"], _arrow(old, new))
         out[f"{k}_dir"] = toward(TILE_DIRS[idx], old, new)
         out[f"{k}_norm"] = r.get("norm_note") or "норма: " + str(r["norm"]).replace("–", "-")

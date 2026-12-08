@@ -587,10 +587,15 @@ def request_queue(
                 continue
             thread = sources.get(src_id) or {}
             src = thread.get(src_id) or {}
+            # «@dm-help» written as a reply inside a thread: the request is the whole thread.
+            root_id = str(src.get("root_id") or src_id)
+            carded.add(root_id)
+            head = thread.get(root_id) or src
             at = _dt(int(src.get("create_at") or p.get("create_at") or 0))
             tz = schedule.tz(at)
-            answer, _who = _first_reaction(src or p, [x for x in thread.values() if x.get("root_id") == src_id],
-                                           lambda uid: uid in team_ids, emoji=False)
+            after = [x for x in thread.values() if str(x.get("id")) not in (src_id, root_id)
+                     and int(x.get("create_at") or 0) > int(src.get("create_at") or 0)]
+            answer, _who = _first_reaction(src or p, after, lambda uid: uid in team_ids, emoji=False)
             keys = sorted({k for x in [*thread.values(), p, *replies.get(str(p["id"]), [])]
                            for k in _TASK_RE.findall(str(x.get("message") or ""))})
             open_task = any(task_closed.get(k) is False for k in keys)
@@ -610,7 +615,7 @@ def request_queue(
             rows.append(_request_row(
                 state, src_id and m.group(3), m.group(1) if m else chan, at, now, tz, answer,
                 executor, since_taken / day_h, keys, _link(base_url, team_name, str(p["id"])),
-                taken_at, _title(src or p)))
+                taken_at, _title(head) if head else _card_text(p)))
     for chan, posts in requests.items():
         replies = _replies(posts)
         for p in _roots(posts, since, now + timedelta(days=1)):
@@ -816,3 +821,10 @@ def _parse_iso(ts: str) -> datetime:
         except ValueError:
             pass
     return datetime.fromisoformat(ts)
+
+
+def _card_text(card: dict[str, Any]) -> str:
+    """The request's text from a card whose source message cannot be read: the card
+    repeats it under the first line «[<channel> - <name>](link)»."""
+    body = str(card.get("message") or "").split("\n", 1)
+    return _title({"message": body[1] if len(body) > 1 else ""}) or _title(card)
