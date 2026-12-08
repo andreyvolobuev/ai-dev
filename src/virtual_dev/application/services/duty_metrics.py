@@ -368,7 +368,7 @@ def alert_stats(
     """Alerts in the duty channels: reaction in time, states of unfinished ones, noise.
 
     ``task_closed``: issue key -> closed, for keys found in the alerts' threads: an alert
-    under 🚧 whose thread has no task or only closed ones is «стройка без задачи»."""
+    under 🚧 whose thread has no task or only closed ones is «алерт 🚧 без задачи»."""
     task_closed = task_closed or {}
     no_task_list: list[dict[str, Any]] = []
     schedule = schedule or DutySchedule()

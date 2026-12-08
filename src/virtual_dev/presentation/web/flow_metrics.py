@@ -262,7 +262,7 @@ TILE_NAMES: list[tuple[str, str]] = [
     ("Выполнение QA", "Выполнение QA"),
     ("Бизнес в бэклоге", "Бизнес в бэклоге"),
     ("Алерты взяты и висят", "Висят"),
-    ("Стройка без задачи", "Стройка без задачи"),
+    ("Алерт 🚧 без задачи", "Алерт 🚧 без задачи"),
 ]
 TILE_COLORS = {OK: "#73BF69", WATCH: "#FF9830", BAD: "#F2495C", None: "#6e6e6e"}
 
@@ -929,7 +929,7 @@ def sprint_kpi(rows: list[SprintMetricsRow], cur: SprintMetricsRow) -> list[dict
                             duty(_zero(al.get("hanging"))),
                             "Взяты (👀), но больше рабочего дня без ✅ или 🚧. Список внизу"))
         if al.get("construction_no_task") is not None:
-            out.append(_row("Дежурство", "Стройка без задачи", al.get("construction_no_task"), "шт", "0",
+            out.append(_row("Дежурство", "Алерт 🚧 без задачи", al.get("construction_no_task"), "шт", "0",
                             duty(_zero(al.get("construction_no_task"))),
                             "Алерты с 🚧 без ✅, в треде которых нет задачи DM или BOTS или все задачи "
                             "уже закрыты. Список внизу"))
