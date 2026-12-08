@@ -524,3 +524,128 @@ def work_days_count(start: datetime, end: datetime) -> int:
         n += is_working_day(d)
         d += timedelta(days=1)
     return n
+
+
+# ------------------------------------------------------------ open requests (core-dino cards)
+CARD_BOT = "core-dino"
+_CARD_RE = re.compile(r"^\[([^\]]+?) - ([^\]]*)\]\((https?://\S+?/pl/([a-z0-9]+))\)")
+_EXECUTOR_RE = re.compile(r"Исполнитель:\s*(.+)")
+REQUEST_STATE_ORDER = {"не взято": 1, "висит": 2}
+
+
+def card_status(post: dict[str, Any]) -> tuple[str, str]:
+    """(status, executor) from the attachments of a core-dino card: "new", "taken",
+    "closed", or the status text as is when it is none of these."""
+    texts, actions = [], []
+    for a in ((post.get("props") or {}).get("attachments")) or []:
+        text = " ".join(str(a.get(k) or "") for k in ("title", "text")).strip()
+        if text and not text.startswith("Приоритет:"):
+            texts.append(text)
+        actions += [str(x.get("name") or "") for x in a.get("actions") or []]
+    text = "\n".join(texts)
+    executor = m.group(1).strip() if (m := _EXECUTOR_RE.search(text)) else ""
+    if text.startswith(("Решено", "Закрыто")):
+        return "closed", executor
+    if text.startswith("В работе"):
+        return "taken", executor
+    if not text and "Взять в работу" in actions:
+        return "new", ""
+    return text.split("\n")[0] or "new", executor
+
+
+def request_queue(
+    cards: dict[str, dict[str, dict[str, Any]]], sources: dict[str, dict[str, Any]],
+    requests: dict[str, dict[str, dict[str, Any]]], *, since: datetime, now: datetime,
+    team_ids: set[str], bot_ids: set[str], usernames: dict[str, str], base_url: str, team_name: str,
+    schedule: DutySchedule | None = None, taken_seen: dict[str, str] | None = None,
+    task_closed: dict[str, bool] | None = None,
+) -> dict[str, Any]:
+    """Open requests: core-dino cards (``cards``: card channel -> posts) not solved or closed,
+    and requests without a card (``requests``: request channel -> posts) not answered yet.
+
+    ``sources``: source post id -> its thread (posts), for the first answer of the team.
+    ``taken_seen``: card id -> when the collector first saw it «В работе» (updated here).
+    States: «не взято», «в работе», «ждёт задачи» (an open Jira task in a thread), «висит»
+    (no open task and taken, or not taken, more than a working day ago), «без карточки»."""
+    schedule = schedule or DutySchedule()
+    taken_seen = taken_seen if taken_seen is not None else {}
+    task_closed = task_closed or {}
+    day_h = float(WORK_END_H - WORK_START_H)
+    rows: list[dict[str, Any]] = []
+    carded: set[str] = set()
+    for chan, posts in cards.items():
+        replies = _replies(posts)
+        for p in _roots(posts, since, now + timedelta(days=1)):
+            if usernames.get(str(p.get("user_id")), "") != CARD_BOT:
+                continue
+            m = _CARD_RE.match(str(p.get("message") or ""))
+            src_id = m.group(4) if m else ""
+            carded.add(src_id)
+            status, executor = card_status(p)
+            if status == "closed":
+                taken_seen.pop(str(p["id"]), None)
+                continue
+            thread = sources.get(src_id) or {}
+            src = thread.get(src_id) or {}
+            at = _dt(int(src.get("create_at") or p.get("create_at") or 0))
+            tz = schedule.tz(at)
+            answer, _who = _first_reaction(src or p, [x for x in thread.values() if x.get("root_id") == src_id],
+                                           lambda uid: uid in team_ids, emoji=False)
+            keys = sorted({k for x in [*thread.values(), p, *replies.get(str(p["id"]), [])]
+                           for k in _TASK_RE.findall(str(x.get("message") or ""))})
+            open_task = any(task_closed.get(k) is False for k in keys)
+            if status == "taken":
+                taken_at = taken_seen.setdefault(str(p["id"]), now.isoformat())
+                since_taken = work_hours_between(datetime.fromisoformat(taken_at), now, tz)
+            else:
+                taken_at, since_taken = "", work_hours_between(at, now, tz)
+            if status not in ("new", "taken"):
+                state = status  # an unknown status: shown as is
+            elif open_task:
+                state = "ждёт задачи"
+            elif since_taken > day_h:
+                state = "висит"
+            else:
+                state = "в работе" if status == "taken" else "не взято"
+            rows.append(_request_row(
+                state, src_id and m.group(3), m.group(1) if m else chan, at, now, tz, answer,
+                executor, since_taken / day_h, keys, _link(base_url, team_name, str(p["id"])),
+                taken_at, _title(src or p)))
+    for chan, posts in requests.items():
+        replies = _replies(posts)
+        for p in _roots(posts, since, now + timedelta(days=1)):
+            uid = str(p.get("user_id"))
+            if uid in team_ids or uid in bot_ids or (p.get("props") or {}).get("from_bot") or str(p["id"]) in carded:
+                continue
+            answer, _w = _first_reaction(p, replies.get(str(p["id"]), []), lambda u: u in team_ids, emoji=False)
+            if answer is not None:
+                continue
+            at = _dt(int(p["create_at"]))
+            tz = schedule.tz(at)
+            rows.append(_request_row("без карточки", _link(base_url, team_name, str(p["id"])), chan, at, now, tz,
+                                     None, "", work_hours_between(at, now, tz) / day_h, [], "", "", _title(p)))
+    # Hanging: taken or lying without an owner for more than a working day, no open task.
+    hanging = len([r for r in rows if r["state"] == "висит"
+                   or (r["state"] == "без карточки" and r["hang_days"] > HANG_AFTER_DAYS)])
+    rows.sort(key=lambda r: (
+        0 if r["due_wh"] is not None and r["due_wh"] < 0 else REQUEST_STATE_ORDER.get(r["state"], 3),
+        r["due_wh"] if r["due_wh"] is not None and (r["due_wh"] < 0 or r["state"] == "не взято") else 0,
+        -(r["hang_days"] or 0)))
+    return {"open": len(rows), "hanging": hanging, "list": rows[:2000], "taken_seen": taken_seen}
+
+
+def _request_row(state: str, url: str, channel: str, at: datetime, now: datetime, tz: tzinfo,
+                 answer: datetime | None, executor: str, hang_days: float, keys: list[str], card: str,
+                 taken_at: str, title: str) -> dict[str, Any]:
+    due_wh = None if answer is not None else round(REQUEST_NORM_WH - work_hours_between(at, now, tz), 2)
+    return {
+        "state": state, "url": url, "title": title, "channel": channel,
+        "created": at.astimezone(MSK).strftime("%Y-%m-%d %H:%M"),
+        "taken_by": executor, "taken_at": taken_at,
+        "due_wh": due_wh,
+        "due": "" if due_wh is None else (
+            f"осталось {fmt_wh(due_wh)}" if due_wh >= 0 else f"просрочен на {fmt_wh(-due_wh)}"),
+        "hang_days": round(hang_days, 1),
+        "answer": fmt_wh(work_hours_between(at, answer, tz)) if answer is not None else "",
+        "tasks": ", ".join(keys), "card": card,
+    }

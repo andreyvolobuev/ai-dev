@@ -263,6 +263,7 @@ TILE_NAMES: list[tuple[str, str]] = [
     ("Бизнес в бэклоге", "Бизнес в бэклоге"),
     ("Алерты взяты и висят", "Висят"),
     ("Алерт 🚧 без задачи", "Алерт 🚧 без задачи"),
+    ("Обращения висят", "Висят"),
 ]
 TILE_COLORS = {OK: "#73BF69", WATCH: "#FF9830", BAD: "#F2495C", None: "#6e6e6e"}
 
@@ -344,7 +345,7 @@ TILE_DIRS: list[Direction] = [
     "down", "down", "up", "down",
     "down", "down", "down", "up", "down", "down", "down",
     "down", "up", "up", "down", "down", "down", "down", "down", "down",
-    "up", "down", "down", "down", (80, 100), "down", "down", "down",
+    "up", "down", "down", "down", (80, 100), "down", "down", "down", "down",
 ]
 
 
@@ -905,6 +906,11 @@ def sprint_kpi(rows: list[SprintMetricsRow], cur: SprintMetricsRow) -> list[dict
                         + ". Ответ = сообщение команды в треде обращения. Первый ответ медианно "
                         f"{req.get('first_answer_wh_median')} раб. ч; без ответа {req.get('total', 0) - req.get('answered', 0)}; "
                         f"с задачей в Jira {req.get('with_task_pct')}%"))
+    rq = proc.get("requests_queue")
+    if isinstance(rq, dict):
+        out.append(_row("Обращения", "Обращения висят", rq.get("hanging"), "шт", "0", _zero(rq.get("hanging")),
+                        "Открытые обращения без открытой задачи в Jira: взяты в работу больше рабочего дня "
+                        f"назад или больше рабочего дня никем не взяты. Всего открыто: {rq.get('open')}. Список внизу"))
     al = proc.get("alerts") or {}
 
     def duty(status: int | None) -> int | None:
@@ -1363,6 +1369,7 @@ def build_router(factory: async_sessionmaker[AsyncSession]) -> APIRouter:
             "alerts_stale": (proc.get("alerts") or {}).get("stale_list") or [],
             "alerts_no_status": (proc.get("alerts") or {}).get("no_status_list") or [],
             "alert_tasks": (proc.get("alert_tasks") or {}).get("open_list") or [],
+            "requests_open": (proc.get("requests_queue") or {}).get("list") or [],
             "construction_no_task": (proc.get("alerts") or {}).get("construction_no_task_list") or [],
             "retro_open": (proc.get("retro") or {}).get("open_list") or [],
         }

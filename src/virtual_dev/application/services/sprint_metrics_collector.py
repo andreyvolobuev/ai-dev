@@ -122,6 +122,7 @@ class _ChatHistorySource(Protocol):
 # (team-data-mining: everything, feature-parsing-schedules-ppnot: the PTS
 # transport source, feature-parser-ui: the Krusenstern UI).
 REQUEST_CHANNELS = ("team-data-mining", "feature-parsing-schedules-ppnot", "feature-parser-ui")
+CARD_CHANNELS = ("data-mining-help", "data-mining-help-pts")  # core-dino request cards
 POKER_CHANNEL = "dm-planning-poker"
 # data-mining-help is the team's private discussion of a request, not an
 # alert and not an answer to the customer: it is not read here.
@@ -157,9 +158,11 @@ class SprintMetricsCollector:
         mattermost: _ChatHistorySource | None = None,
         duty_channels: tuple[str, ...] = DUTY_CHANNELS,
         duty_start: date | None = None,
+        requests_since: date | None = None,
     ) -> None:
         # The duty process starts on this day; before it alerts are shown without a verdict.
         self._duty_start = duty_start
+        self._requests_since = requests_since or date(2026, 9, 1)
         self._mm = mattermost
         self._duty_channels = duty_channels
         self._chat: dict[str, Any] = {}
@@ -433,6 +436,11 @@ class SprintMetricsCollector:
             out["punted"] = punted_by_status(metrics.issues, details, at=at_punt, jira_url=self._jira_url)
             out["flow"] = flow_times(metrics.issues, details, start=start_dt, end=end_dt, now=now)
             out.update(self._chat_metrics(start_dt, end_dt, now))
+            if active:
+                prev_seen = ((self._prev_process.get(sprint.id) or {}).get("requests_queue") or {}).get("taken_seen")
+                queue = await self._requests_queue(prev_seen or self._latest_seen())
+                if queue is not None:
+                    out["requests_queue"] = queue
             tasks = self._alert_tasks(start_dt, end_dt, now)
             if tasks is not None:
                 out["alert_tasks"] = tasks
@@ -468,6 +476,14 @@ class SprintMetricsCollector:
         out["snapshot_at"] = now.isoformat()
         return out
 
+    def _latest_seen(self) -> dict[str, str]:
+        """«В работе» first seen, from the newest stored sprint that has it (survives a new sprint)."""
+        for _sid, proc in sorted(self._prev_process.items(), reverse=True):
+            seen = (proc.get("requests_queue") or {}).get("taken_seen")
+            if seen:
+                return dict(seen)
+        return {}
+
     async def _load_alert_tasks(self) -> None:
         """Tasks opened for alerts (dm-alert), once per tick, and which are in an open sprint."""
         try:
@@ -484,6 +500,54 @@ class SprintMetricsCollector:
             return None
         return alert_tasks(self._alert_raw, start=start, end=end, now=now, jira_url=self._jira_url,
                            in_sprint=self._alert_in_sprint)
+
+    async def _requests_queue(self, taken_seen: dict[str, str]) -> dict[str, Any] | None:
+        """Open requests now: core-dino cards and requests without a card (running sprint only)."""
+        mm = self._mm
+        c = self._chat
+        if mm is None or not c:
+            return None
+        since = datetime(self._requests_since.year, self._requests_since.month, self._requests_since.day, tzinfo=_MSK)
+        try:
+            cards = {n: await asyncio.to_thread(mm.posts_since, n, since) for n in CARD_CHANNELS}
+            requests = {n: await asyncio.to_thread(mm.posts_since, n, since) for n in REQUEST_CHANNELS}
+        except Exception:
+            logger.exception("sprint metrics: request cards failed")
+            return None
+        ids = sorted({str(p.get("user_id")) for ps in cards.values() for p in ps.values()} - set(c["usernames"]))
+        usernames = dict(c["usernames"])
+        if ids:
+            usernames.update({u: x.get("username", "") for u, x in (await asyncio.to_thread(mm.users, ids)).items()})
+        sources: dict[str, dict[str, Any]] = {}
+        open_cards = []
+        for posts in cards.values():
+            for p in posts.values():
+                if p.get("root_id") or usernames.get(str(p.get("user_id"))) != duty_metrics.CARD_BOT:
+                    continue
+                m = duty_metrics._CARD_RE.match(str(p.get("message") or ""))
+                if m and duty_metrics.card_status(p)[0] != "closed":
+                    open_cards.append(m.group(4))
+        for sid in open_cards:
+            try:
+                sources[sid] = await asyncio.to_thread(mm.thread, sid)
+            except Exception:
+                logger.warning("sprint metrics: request {} not readable", sid)
+        keys = sorted({k for th in [*sources.values(), *cards.values()] for x in th.values()
+                       for k in duty_metrics._TASK_RE.findall(str(x.get("message") or ""))})
+        task_closed: dict[str, bool] = {}
+        for i in range(0, len(keys), 100):
+            try:
+                found = await asyncio.to_thread(
+                    self._client.raw_search, f"key in ({', '.join(keys[i:i + 100])})", ["resolutiondate"])
+                task_closed.update({str(x.get("key")): bool((x.get("fields") or {}).get("resolutiondate"))
+                                    for x in found})
+            except Exception:
+                logger.warning("sprint metrics: task keys of requests failed")
+        return duty_metrics.request_queue(
+            cards, sources, requests, since=since, now=datetime.now(UTC), team_ids=c["team_ids"],
+            bot_ids=c["bot_ids"], usernames=usernames, base_url=mm.base_url, team_name=mm.team,
+            schedule=c["schedule"], taken_seen=dict(taken_seen), task_closed=task_closed,
+        )
 
     async def refresh_alerts(self) -> dict[str, int]:
         """Alerts, reactions and alert tasks of the running sprint only: the duty's queue is
@@ -504,12 +568,18 @@ class SprintMetricsCollector:
             start_dt = datetime(window[0].year, window[0].month, window[0].day, tzinfo=_MSK)
             end_dt = datetime(window[1].year, window[1].month, window[1].day, tzinfo=_MSK) + timedelta(days=1)
             fresh = self._chat_metrics(start_dt, end_dt, now)
+            sid = int(active[0]["id"])
+            async with session_scope(self._session_factory) as session:
+                cur = await session.get(SprintMetricsRow, sid)
+                seen = ((cur.process_json or {}).get("requests_queue") or {}).get("taken_seen") if cur else None
+            queue = await self._requests_queue(seen or self._latest_seen())
+            if queue is not None:
+                fresh["requests_queue"] = queue
             tasks = self._alert_tasks(start_dt, end_dt, now)
             if tasks is not None:
                 fresh["alert_tasks"] = tasks
             if not fresh:
                 return {"alerts": 0}
-            sid = int(active[0]["id"])
             async with session_scope(self._session_factory) as session:
                 row = await session.get(SprintMetricsRow, sid)
                 if row is None:

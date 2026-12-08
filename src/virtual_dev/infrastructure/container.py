@@ -533,6 +533,7 @@ def _build_sprint_metrics_collector(
         hours_per_day_by_login=_hours_norms(settings.sprint_metrics_hours_per_day),
         mattermost=mattermost,
         duty_start=_date_or_none(settings.sprint_metrics_duty_start),
+        requests_since=_date_or_none(settings.sprint_metrics_requests_since),
     )
 
 

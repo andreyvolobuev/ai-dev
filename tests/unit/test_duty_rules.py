@@ -229,3 +229,61 @@ def test_old_reply_does_not_take_an_alert_into_work() -> None:
     row = r["no_status_list"][0]
     assert r["in_time"] == 1 and row["state"] == "не взят" and r["not_taken"] == 1
     assert row["due"].startswith("просрочен на")
+
+
+def _card(pid: str, at: datetime, src: str, status: list[dict], chan: str = "team-data-mining") -> dict:
+    return {"id": pid, "user_id": "dino", "create_at": ms(at),
+            "message": f"[{chan} - Иван Петров](https://mm.2gis.one/2gis-rd/pl/{src})\\nпомогите",
+            "props": {"attachments": status}}
+
+
+NEW = [{"text": "", "actions": [{"name": "Взять в работу"}, {"name": "Решено"}]}]
+TAKEN = [{"text": "В работе\nИсполнитель: Ксения Зацепина", "actions": [{"name": "Проверить"}]}]
+
+
+def test_card_status() -> None:
+    assert dm.card_status({"props": {"attachments": NEW}}) == ("new", "")
+    assert dm.card_status({"props": {"attachments": TAKEN}}) == ("taken", "Ксения Зацепина")
+    assert dm.card_status({"props": {"attachments": [{"text": "Приоритет: ASAP   |"},
+                                                     {"text": "Решено (Алексей Гульванюк)"}]}})[0] == "closed"
+    assert dm.card_status({"props": {"attachments": [{"text": "Закрыто (Крис Климовских)"}]}})[0] == "closed"
+    assert dm.card_status({"props": {"attachments": [{"text": "Отложено до 10.12"}]}})[0] == "Отложено до 10.12"
+
+
+def test_request_queue() -> None:
+    names = {**NAMES, "dino": "core-dino", "cust": "customer"}
+    team = {ME, OTHER}
+    t = datetime(2026, 12, 15, 11, 0, tzinfo=MSK)
+    src = lambda sid, at: {sid: {"id": sid, "user_id": "cust", "create_at": ms(at), "message": "вопрос"}}  # noqa: E731
+    cards = {"data-mining-help": {
+        "c1": _card("c1", t, "s1", NEW),                                    # fresh, not answered
+        "c2": _card("c2", t - timedelta(days=3), "s2", NEW),                # old, nobody took it
+        "c3": _card("c3", t - timedelta(days=3), "s3", TAKEN),              # taken long ago (seen)
+        "c4": _card("c4", t - timedelta(days=3), "s4", TAKEN),              # taken, open task
+        "r4": {"id": "r4", "root_id": "c4", "user_id": ME, "create_at": ms(t), "message": "DM-7"},
+        "c5": _card("c5", t, "s5", [{"text": "Решено (Иван)"}]),            # closed
+    }}
+    sources = {"s1": src("s1", t), "s2": src("s2", t - timedelta(days=3)), "s3": src("s3", t - timedelta(days=3)),
+               "s4": src("s4", t - timedelta(days=3))}
+    sources["s3"]["a3"] = {"id": "a3", "root_id": "s3", "user_id": ME, "create_at": ms(t - timedelta(days=3)) + 60000,
+                           "message": "смотрим"}
+    requests = {"team-data-mining": {
+        "s1": sources["s1"]["s1"],
+        "n1": {"id": "n1", "user_id": "cust", "create_at": ms(t - timedelta(hours=1)), "message": "без карточки"},
+        "n2": {"id": "n2", "user_id": "cust", "create_at": ms(t), "message": "отвечено"},
+        "a2": {"id": "a2", "root_id": "n2", "user_id": OTHER, "create_at": ms(t) + 1000, "message": "да"},
+    }}
+    seen = {"c3": (t - timedelta(days=2)).isoformat()}
+    r = dm.request_queue(cards, sources, requests, since=t - timedelta(days=30), now=t + timedelta(hours=5),
+                         team_ids=team, bot_ids={BOT, "dino"}, usernames=names, base_url="https://mm",
+                         team_name="2gis-rd", taken_seen=seen, task_closed={"DM-7": False})
+    by = {row["url"].rsplit("/", 1)[1]: row for row in r["list"]}
+    assert set(by) == {"s1", "s2", "s3", "s4", "n1"}  # c5 closed, n2 answered, s1 not doubled
+    assert by["s1"]["state"] == "не взято" and by["s1"]["due"].startswith("просрочен на 1 ч")
+    assert by["s2"]["state"] == "висит" and by["s3"]["state"] == "висит" and by["s3"]["taken_by"] == "Ксения Зацепина"
+    assert by["s3"]["answer"] == "0 ч 00 мин" and by["s3"]["due"] == ""  # answered on a Saturday
+    assert by["s4"]["state"] == "ждёт задачи" and by["s4"]["tasks"] == "DM-7"
+    assert by["n1"]["state"] == "без карточки" and by["n1"]["card"] == ""
+    assert r["hanging"] == 2 and r["open"] == 5
+    assert [x["url"].rsplit("/", 1)[1] for x in r["list"]][0] == "s2"  # the most overdue unanswered first
+    assert "c3" in r["taken_seen"] and "c4" in r["taken_seen"]

@@ -87,6 +87,10 @@ class MattermostActivityClient:
                 break
         return out
 
+    def thread(self, post_id: str) -> dict[str, dict[str, Any]]:
+        """Every post of the thread a post belongs to (root and replies, with reactions)."""
+        return dict(self._get(f"/posts/{post_id}/thread").get("posts") or {})
+
     def pinned_count(self, channel: str) -> int:
         """Pinned posts in a channel: open alerts (Alertilka pins an alert until it is resolved).
 

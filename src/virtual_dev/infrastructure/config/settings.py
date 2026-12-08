@@ -216,3 +216,5 @@ class Settings(BaseSettings):
     sprint_metrics_duty_start: str = ""
     # Working day of the person on duty, local time of their Mattermost profile ("10-19").
     sprint_metrics_duty_work_hours: str = "10-19"
+    # Open requests (core-dino cards and requests without a card) are looked for since this date.
+    sprint_metrics_requests_since: str = "2026-09-01"
