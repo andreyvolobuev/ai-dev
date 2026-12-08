@@ -761,8 +761,10 @@ def duty_now(
     ``tasks``: dm-duty issues as Jira returns them (key, fields: summary, assignee,
     created, resolutiondate). ``handover``: posts of the handover channel. ``group``: logins
     of the group, None if it could not be read (``group_error`` says why)."""
-    if not tasks:
-        return {"login": None, "status": None, "reason": "дежурство не начато", "rows": []}
+    if not tasks:  # the group is still shown: it tells whether the bot can read it
+        return {"login": None, "status": None, "reason": "дежурство не начато", "rows": [
+            {"place": "группа", "who": ", ".join(group) if group is not None else (group_error or "нет данных"),
+             "since": "", "url": ""}]}
     open_tasks = [t for t in tasks if not (t.get("fields") or {}).get("resolutiondate")]
     task = max(open_tasks, key=lambda t: str((t.get("fields") or {}).get("created") or ""), default=None)
     f = (task or {}).get("fields") or {}
