@@ -149,6 +149,31 @@ def _row(process: str, metric: str, value: Any, unit: str, norm: str, status: in
 BALANCE_NORM = (("bus", 50), ("sup", 30), ("tech", 20))  # the 50/30/20 rule, % of SP
 
 
+def duty_by_person(proc: dict[str, Any]) -> list[dict[str, Any]]:
+    """One row per person on duty: shifts, alerts of their shifts, reaction in time, not taken,
+    hanging, alerts they took themselves (any shift), requests answered within 4 hours."""
+    al = proc.get("alerts") or {}
+    req = (proc.get("requests") or {}).get("by_duty") or {}
+    by = al.get("by_duty") or {}
+    taken = al.get("taken_by") or {}
+    shifts = al.get("shifts") or {}
+    out = []
+    for login in sorted(set(by) | set(shifts) | set(req)):
+        d = by.get(login) or {}
+        r = req.get(login) or {}
+        out.append({
+            "assignee": login,
+            "shifts": shifts.get(login, 0),
+            "alerts": d.get("alerts", 0),
+            "in_time_pct": _pct(d.get("in_time"), d.get("judged")) if d.get("judged") else None,
+            "not_taken": d.get("not_taken", 0),
+            "hanging": d.get("hanging", 0),
+            "taken": taken.get(login, 0),
+            "requests_pct": _pct(r.get("in_time"), r.get("total")) if r.get("total") else None,
+        })
+    return out
+
+
 def balance_row(t: dict[str, Any]) -> dict[str, Any]:
     """«bus / sup / tech» shares of SP in one tile, coloured by the worst gap from 50/30/20."""
     shares = [_num(t.get(f"{k}_pct")) for k, _n in BALANCE_NORM]
@@ -207,7 +232,7 @@ TILE_NAMES: list[tuple[str, str]] = [
     ("Баги на проде", "Новые баги прода"),
     ("Ответ заказчику", "Ответ за 4 ч."),
     ("Алерты с реакцией", "Реакция на алерты"),
-    ("Алерты без статуса", "Алерты без статуса"),
+    ("Алерты не взяты", "Не взяты"),
     ("Алертов в неделю", "Алертов в неделю"),
     ("Открыто в krusenstern", "Алерты без канала"),
     ("Открытый техдолг", "Техдолг в бэклоге"),
@@ -219,6 +244,7 @@ TILE_NAMES: list[tuple[str, str]] = [
     ("Автоапрувы", "Автоапрувы"),
     ("Выполнение QA", "Выполнение QA"),
     ("Бизнес в бэклоге", "Бизнес в бэклоге"),
+    ("Алерты взяты и висят", "Висят"),
 ]
 TILE_COLORS = {OK: "#73BF69", WATCH: "#FF9830", BAD: "#F2495C", None: "#6e6e6e"}
 
@@ -300,7 +326,7 @@ TILE_DIRS: list[Direction] = [
     "down", "down", "up", "down",
     "down", "down", "down", "up", "down", "down", "down",
     "down", "up", "up", "down", "down", "down", "down", "down", "down",
-    "up", "down", "down", "down", (80, 100), "down",
+    "up", "down", "down", "down", (80, 100), "down", "down",
 ]
 
 
@@ -569,6 +595,9 @@ def process_row(row: SprintMetricsRow) -> dict[str, Any]:
         "alerts_per_week": alerts.get("per_week"),
         "alerts_in_time_pct": alerts.get("in_time_pct"),
         "alerts_no_status": alerts.get("no_status"),
+        "alerts_not_taken": alerts.get("not_taken"),
+        "alerts_hanging": alerts.get("hanging"),
+        "krus_open": proc.get("krus_open"),
         "sprint": _short(row.name),
         "state": row.state,
         "first_response_p75": rv.get("first_response_p75"),
@@ -864,13 +893,19 @@ def sprint_kpi(rows: list[SprintMetricsRow], cur: SprintMetricsRow) -> list[dict
         miss = al.get("unavailable") or []
         out.append(_row("Дежурство", "Алерты с реакцией в срок", al.get("in_time_pct"), "%",
                         "от 95%", duty(_status(al.get("in_time_pct"), lambda x: x >= 95, lambda x: x >= 80)),
-                        f"Реакция человека за 4 раб. ч (пришёл вне рабочего времени - за 2 раб. ч утра). "
+                        f"Статус человека на алерте (👀, ✅ или 🏗) за 4 раб. ч, в krusenstern-high-sla-alerts за 1 "
+                        f"(пришёл вне рабочего времени дежурного - за 2 раб. ч утра). "
                         f"Отреагировали на {al.get('reacted', '-')} из {al.get('total')}, из них медианно "
                         f"за {al.get('reaction_wh_median')} раб. ч"
                         + (f". Нет доступа к: {', '.join(miss)}" if miss else "")))
-        out.append(_row("Дежурство", "Алерты без статуса ✅ или 🏗", al.get("no_status"), "шт", "0",
-                        duty(_zero(al.get("no_status"))),
-                        f"Из них старше 7 дней и без задачи: {al.get('stale')}. Список внизу"))
+        if al.get("not_taken") is not None:
+            out.append(_row("Дежурство", "Алерты не взяты", al.get("not_taken"), "шт", "0",
+                            duty(_zero(al.get("not_taken"))),
+                            "Без 👀, ✅ и 🏗 от человека, срок реакции прошёл. Погасшие (:done:) "
+                            f"до того, как их взяли, не считаются. В работе сейчас: {al.get('in_work')}. Список внизу"))
+            out.append(_row("Дежурство", "Алерты взяты и висят", al.get("hanging"), "шт", "0",
+                            duty(_zero(al.get("hanging"))),
+                            "Взяты (👀), но больше рабочего дня без ✅ или 🏗. Список внизу"))
         out.append(_row("Дежурство", "Алертов в неделю", al.get("per_week"), "шт", usual_norm("alerts_per_week"),
                         duty(not_above_usual(al.get("per_week"), "alerts_per_week")),
                         f"Шум в каналах дежурного. Обычно {usual('alerts_per_week')}. По каналам: "
@@ -968,7 +1003,9 @@ TREND_SERIES: list[tuple[str, str, str, str, str]] = [
     ("Оценка", "Точно оценено", "t", "estimate_accurate_pct", "%"),
     ("Оценка: разброс", "Разброс ≥ x3", "t", "poker_big_spread", "шт"),
     ("Алерты", "В неделю", "t", "alerts_per_week", "шт"),
-    ("Алерты", "Без статуса", "t", "alerts_no_status", "шт"),
+    ("Алерты", "Не взяты", "t", "alerts_not_taken", "шт"),
+    ("Алерты", "Висят", "t", "alerts_hanging", "шт"),
+    ("Алерты без канала", "Без канала", "t", "krus_open", "шт"),
     ("Алерты: реакция", "В срок", "t", "alerts_in_time_pct", "%"),
 ]
 
@@ -1057,6 +1094,9 @@ MEDIAN_RULES: dict[str, tuple[str, Rule | None]] = {
     "poker_big_spread": ("0", _range(lambda x: x == 0, lambda x: x <= 1)),
     "alerts_per_week": ("", None),
     "alerts_no_status": ("0", _range(lambda x: x == 0, lambda x: x <= 2)),
+    "alerts_not_taken": ("0", _range(lambda x: x == 0, lambda x: x <= 2)),
+    "alerts_hanging": ("0", _range(lambda x: x == 0, lambda x: x <= 2)),
+    "krus_open": ("0", _range(lambda x: x == 0, lambda x: x <= 2)),
     "alerts_in_time_pct": ("от 95%", _range(lambda x: x >= 95, lambda x: x >= 80)),
 }
 def _part(a: str, b: list[str], what: str, times: bool = False) -> Callable[[Medians], str | None]:
@@ -1100,6 +1140,7 @@ MEDIAN_DIRS: dict[str, Direction] = {
     "tech_open": "down", "sup_open": "down", "requests_in_time_pct": "up", "requests_wh": "down",
     "estimate_accurate_pct": "up", "poker_big_spread": "down",
     "alerts_per_week": "down", "alerts_no_status": "down", "alerts_in_time_pct": "up",
+    "alerts_not_taken": "down", "alerts_hanging": "down", "krus_open": "down",
     "added_sp_pct": "down", "added_done_pct": "up", "unplanned_pct": "down", "other_pct": "down", "status_ip_p85": "down",
     "status_review_p85": "down", "status_test_p85": "down", "wip_per_person": "down",
     "open_age_median": "down",
@@ -1321,6 +1362,15 @@ def build_router(factory: async_sessionmaker[AsyncSession]) -> APIRouter:
             if r["assignee"] == TEAM_LOGIN:
                 r["assignee"] = "Команда"
         return sorted(out, key=lambda r: (r["assignee"] == "Команда", r["assignee"]))
+
+    @router.get("/api/flow/people/duty")
+    async def people_duty(sprint: str = "current") -> list[dict[str, Any]]:
+        """Duty by person: alerts and requests that came during their shifts in the sprint."""
+        rows = await rows_sorted()
+        cur = pick(rows, sprint)
+        if cur is None:
+            return []
+        return duty_by_person(cur.process_json or {})
 
     @router.get("/api/flow/people/transparency")
     async def transparency(sprint: str = "current", n: int = HISTORY) -> list[dict[str, Any]]:

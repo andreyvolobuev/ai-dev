@@ -517,6 +517,7 @@ def _build_sprint_metrics_collector(
         mattermost = MattermostActivityClient(
             url=settings.mattermost_url, token=settings.mattermost_token, verify=verify,
         )
+    _set_duty_hours(settings.sprint_metrics_duty_work_hours)
     return SprintMetricsCollector(
         client=JiraSprintReportClient(url=settings.jira_url, token=settings.jira_token),
         session_factory=session_factory,
@@ -533,6 +534,18 @@ def _build_sprint_metrics_collector(
         mattermost=mattermost,
         duty_start=_date_or_none(settings.sprint_metrics_duty_start),
     )
+
+
+def _set_duty_hours(raw: str) -> None:
+    from virtual_dev.application.services import duty_metrics
+
+    try:
+        lo, hi = (int(x) for x in raw.strip().split("-"))
+        if not 0 <= lo < hi <= 24:
+            raise ValueError(raw)
+        duty_metrics.set_work_hours(lo, hi)
+    except ValueError:
+        logger.warning("SPRINT_METRICS_DUTY_WORK_HOURS is not like 10-19: {}", raw)
 
 
 def _date_or_none(raw: str) -> date | None:

@@ -104,10 +104,13 @@ class MattermostActivityClient:
         return {str(u["username"]): str(u["id"]) for u in users or []}
 
     def users(self, ids: list[str]) -> dict[str, dict[str, Any]]:
-        """id -> {"username", "is_bot"}."""
+        """id -> {"username", "is_bot", "timezone"} (IANA name from the profile, "" if unset)."""
         out: dict[str, dict[str, Any]] = {}
         for i in range(0, len(ids), 200):
             for u in self._post("/users/ids", ids[i:i + 200]) or []:
+                tz = u.get("timezone") or {}
+                zone = tz.get("automaticTimezone") if str(tz.get("useAutomaticTimezone")) == "true" \
+                    else tz.get("manualTimezone")
                 out[str(u["id"])] = {"username": str(u.get("username") or ""),
-                                     "is_bot": bool(u.get("is_bot"))}
+                                     "is_bot": bool(u.get("is_bot")), "timezone": str(zone or "")}
         return out

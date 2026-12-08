@@ -122,7 +122,8 @@ REQUEST_CHANNELS = ("team-data-mining", "feature-parsing-schedules-ppnot", "feat
 POKER_CHANNEL = "dm-planning-poker"
 # data-mining-help is the team's private discussion of a request, not an
 # alert and not an answer to the customer: it is not read here.
-DUTY_CHANNELS = ("data-mining-alerts", "dm-sources-alerts", "pts-alerts", "sd-bots-alerts")
+DUTY_CHANNELS = tuple(r.name for r in duty_metrics.DUTY_CHANNEL_RULES)  # added in duty_metrics
+DUTY_LABEL_JQL = "labels = dm-duty ORDER BY created ASC"
 KRUS_CHANNEL = "krusenstern-prod-alerts"
 # Keys measured only while the sprint runs: kept when the sprint closes.
 SNAPSHOT_KEYS = ("backlog", "krus_open", "stale")  # known only while running: kept at the close
@@ -468,12 +469,26 @@ class SprintMetricsCollector:
         if not starts:
             return
         since: datetime = min(starts) - timedelta(days=1)
+        # Huge channels are read only for the running sprint and one just closed (its final
+        # recount), not for old sprints recounted after a METRICS_VERSION bump.
+        now = datetime.now(UTC)
+        fresh = [
+            d for s in todo
+            if (d := _parse_jira_datetime(s.get("startDate"))) is not None and (
+                str(s.get("state")).lower() == "active"
+                or ((c := _parse_jira_datetime(s.get("completeDate"))) is not None and now - c < 2 * FINAL_AFTER))
+        ]
+        recent: datetime = min(fresh or [max(starts)]) - timedelta(days=1)
         mm = self._mm
         channels: dict[str, dict[str, dict[str, Any]]] = {}
+        loaded_since: dict[str, datetime] = {}
         unavailable: list[str] = []
         for name in (*REQUEST_CHANNELS, POKER_CHANNEL, *self._duty_channels):
+            rule = duty_metrics.RULES.get(name)
+            frm = recent if rule is not None and rule.recent_only else since
             try:
-                channels[name] = await asyncio.to_thread(mm.posts_since, name, since)
+                channels[name] = await asyncio.to_thread(mm.posts_since, name, frm)
+                loaded_since[name] = frm
             except Exception as exc:
                 logger.warning("sprint metrics: channel {} unavailable: {}", name, exc)
                 if ": 404" not in str(exc):  # a channel not created yet is not "no access"
@@ -496,8 +511,26 @@ class SprintMetricsCollector:
         except Exception:
             logger.exception("sprint metrics: mattermost users failed")
             return
+        schedule = duty_metrics.DutySchedule()
+        try:
+            raw = await asyncio.to_thread(self._client.raw_search, DUTY_LABEL_JQL, ["assignee", "reporter", "created"])
+            for i in raw:
+                f = i.get("fields") or {}
+                person = (f.get("assignee") or f.get("reporter") or {}).get("name")
+                at = _parse_jira_datetime(f.get("created"))
+                if person and at:
+                    schedule.shifts.append((at, str(person)))
+            logins = sorted({p for _a, p in schedule.shifts})
+            if logins:
+                ids = await asyncio.to_thread(mm.user_ids, logins)
+                prof = await asyncio.to_thread(mm.users, list(ids.values()))
+                schedule.zones = {u["username"]: u.get("timezone", "") for u in prof.values()}
+        except Exception:
+            logger.exception("sprint metrics: duty shifts failed, working hours by Moscow")
         self._chat = {
             "channels": channels,
+            "loaded_since": loaded_since,
+            "schedule": schedule,
             "unavailable": unavailable,
             "krus": krus,
             "team_ids": set(team_ids.values()),
@@ -513,7 +546,7 @@ class SprintMetricsCollector:
         assert mm is not None
         out: dict[str, Any] = {}
         common = {"bot_ids": c["bot_ids"], "usernames": c["usernames"],
-                  "base_url": mm.base_url, "team_name": mm.team}
+                  "base_url": mm.base_url, "team_name": mm.team, "schedule": c["schedule"]}
         req = {k: v for k, v in c["channels"].items() if k in REQUEST_CHANNELS}
         if req:
             out["requests"] = duty_metrics.request_stats(
@@ -524,11 +557,18 @@ class SprintMetricsCollector:
                 c["channels"][POKER_CHANNEL], start=start, end=end,
                 base_url=mm.base_url, team_name=mm.team, jira_url=self._jira_url,
             )
-        duty = {k: v for k, v in c["channels"].items() if k in self._duty_channels}
+        # A channel read only for recent sprints (huge) is left out of older ones.
+        duty = {k: v for k, v in c["channels"].items()
+                if k in self._duty_channels and c["loaded_since"].get(k, end) <= start}
         if duty:
             out["alerts"] = duty_metrics.alert_stats(duty, start=start, end=end, now=now, **common)
             out["alerts"]["unavailable"] = [x for x in c["unavailable"] if x in self._duty_channels]
             out["alerts"]["duty_started"] = self._duty_start is not None and end.date() > self._duty_start
+            shifts: dict[str, int] = {}
+            for at, login in c["schedule"].shifts:
+                if start <= at < end:
+                    shifts[login] = shifts.get(login, 0) + 1
+            out["alerts"]["shifts"] = shifts
         return out
 
     async def _poker_titles(self, out: dict[str, Any]) -> None:

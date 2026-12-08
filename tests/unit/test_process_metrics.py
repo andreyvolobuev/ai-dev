@@ -327,7 +327,7 @@ def test_median_tiles_colour_volumes_by_ratio_and_show_trend() -> None:
 
     pipe = [{"sprint": f"S{i}", "planned_sp": 90.0, "done_sp": 43.0, "done_planned_sp": 40.0,
              "commitment_pct": 44.0} for i in range(6)]
-    proc = [{"sprint": f"S{i}", "tech_open": v, "alerts_no_status": 5.0}
+    proc = [{"sprint": f"S{i}", "tech_open": v, "alerts_not_taken": 5.0}
             for i, v in enumerate([10, 10, 10, 12, 13, 14])]
     t = {x["metric"]: x for x in median_tiles(pipe, proc)}
     assert t["План на старте"]["status"] == 2
@@ -339,7 +339,7 @@ def test_median_tiles_colour_volumes_by_ratio_and_show_trend() -> None:
     assert t["Техдолг"]["arrow"].endswith("ꜛ")  # 13 against 10
     assert t["Техдолг"]["arrow_status"] == 2  # debt grows: away from the norm
     assert t["Техдолг"]["label"].startswith(t["Техдолг"]["median"]) and t["Выполнение плана"]["arrow"] == "\u00a0"
-    assert t["Без статуса"]["status"] == 2  # graded even before the duty process starts
+    assert t["Не взяты"]["status"] == 2  # graded even before the duty process starts
     assert t["Обычно закрываем"]["status"] == 3 and t["Обычно закрываем"]["norm"] == "\u00a0"
 
 

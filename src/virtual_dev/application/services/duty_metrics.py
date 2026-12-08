@@ -9,21 +9,32 @@ Rules come from the DM process «Работа с алертами и ответ�
   ~team-data-mining. Emoji and the team's internal discussion in
   data-mining-help are not an answer to the customer. Norm: 4 working hours.
 * **alerts** — every root post in the duty channels (bot alerts and
-  @dm-help threads). Reaction = first reply or emoji from a person (not a
-  bot). Deadline: 4 working hours (class P2, alerts carry no class yet);
-  an alert that came outside working hours — 2 working hours of the next
-  working day. Status = ✅ (white_check_mark) or 🏗 (construction) from a
-  person: an alert without it is not handled.
+  @dm-help threads; a channel may keep only some posts, see ``ChannelRule``).
+  From ``STATUS_RULE_SINCE`` the reaction is a status emoji of a person on the
+  root post: 👀 eyes (taken; who put it leads the alert), ✅ (closed) or 🏗
+  (waiting for a Jira task); a reply in the thread or another emoji is not a
+  reaction. Before that date any reply or emoji of a person counted.
+  Deadline: the channel's norm (4 working hours, 1 for high-SLA); an alert that
+  came outside working hours — 2 working hours of the next working day.
+  An alert without ✅/🏗 is «не взят» (no 👀; an alert Alertilka marked
+  :done: before anyone took it is closed), «в работе» (👀 not older than one
+  working day) or «взят и висит».
 
-Working hours: 10:00-19:00 MSK on working days of the Russian calendar.
+Working hours: 10:00-19:00 (``set_work_hours``) on working days of the Russian
+calendar, in the time zone of the person on duty at that moment: the assignee
+of the newest dm-duty issue created before it (``DutySchedule``). No shift or
+no time zone - Moscow.
 """
 
 from __future__ import annotations
 
 import re
 import statistics
-from datetime import UTC, datetime, timedelta, timezone
+from collections.abc import Callable
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta, timezone, tzinfo
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from virtual_dev.application.services.work_calendar import is_working_day
 
@@ -34,6 +45,74 @@ ALERT_NORM_WH = 4.0
 ALERT_OFF_HOURS_NORM_WH = 2.0
 STALE_DAYS = 7
 STATUS_EMOJI = ("white_check_mark", "heavy_check_mark", "construction")
+TAKEN_EMOJI = "eyes"
+REACTION_EMOJI = (TAKEN_EMOJI, *STATUS_EMOJI)
+# The reaction rule of the duty process (status emoji only) applies to alerts from this moment.
+STATUS_RULE_SINCE = datetime(2026, 12, 14, tzinfo=timezone(timedelta(hours=3)))
+HANG_AFTER_DAYS = 1.0  # taken (👀) and no final status for more than a working day: «взят и висит»
+STATE_ORDER = {"взят и висит": 0, "не взят": 1, "в работе": 2}
+
+
+def _greeder_error(p: dict[str, Any]) -> bool:
+    msg = str(p.get("message") or "")
+    return msg.startswith(":x:") and "завершилась c ошибкой" in msg
+
+
+@dataclass(frozen=True)
+class ChannelRule:
+    """A duty channel: which root posts are alerts and the reaction deadline."""
+
+    name: str
+    norm_wh: float = 4.0
+    keep: Callable[[dict[str, Any]], bool] | None = None
+    recent_only: bool = False  # a huge channel: read only the sprint being computed
+
+
+# The one place to add a duty channel.
+DUTY_CHANNEL_RULES: tuple[ChannelRule, ...] = (
+    ChannelRule("data-mining-alerts"),
+    ChannelRule("dm-sources-alerts"),
+    ChannelRule("pts-alerts"),
+    ChannelRule("sd-bots-alerts"),
+    ChannelRule("krusenstern-high-sla-alerts", norm_wh=1.0),
+    ChannelRule("krusenstern-prod-alerts", recent_only=True),
+    ChannelRule("greeder-notifier", keep=_greeder_error),
+)
+RULES = {r.name: r for r in DUTY_CHANNEL_RULES}
+
+
+def set_work_hours(start_h: int, end_h: int) -> None:
+    """Working day of the person on duty, local time (setting, default 10-19)."""
+    global WORK_START_H, WORK_END_H
+    WORK_START_H, WORK_END_H = start_h, end_h
+
+
+@dataclass
+class DutySchedule:
+    """Who is on duty when: a shift starts when its dm-duty issue is created and lasts
+    until the next one. ``zones``: login -> IANA time zone from the Mattermost profile."""
+
+    shifts: list[tuple[datetime, str]] = field(default_factory=list)
+    zones: dict[str, str] = field(default_factory=dict)
+
+    def who(self, t: datetime) -> str | None:
+        login = None
+        for start, person in sorted(self.shifts):
+            if start <= t:
+                login = person
+            else:
+                break
+        return login
+
+    def tz(self, t: datetime) -> tzinfo:
+        login = self.who(t)
+        name = self.zones.get(login or "")
+        if name:
+            try:
+                return ZoneInfo(name)
+            except Exception:  # unknown zone name: Moscow
+                return MSK
+        return MSK
 _TASK_RE = re.compile(r"\b(?:DM|BOTS)-\d+\b")
 
 
@@ -45,11 +124,11 @@ def _median(values: list[float]) -> float | None:
     return round(statistics.median(values), 1) if values else None
 
 
-def work_hours_between(a: datetime, b: datetime) -> float:
-    """Working hours (10-19 MSK, working days) between two moments."""
+def work_hours_between(a: datetime, b: datetime, tz: tzinfo = MSK) -> float:
+    """Working hours (10-19 local time of ``tz``, working days) between two moments."""
     if b <= a:
         return 0.0
-    a, b = a.astimezone(MSK), b.astimezone(MSK)
+    a, b = a.astimezone(tz), b.astimezone(tz)
     total = 0.0
     day = a.replace(hour=0, minute=0, second=0, microsecond=0)
     while day < b:
@@ -62,8 +141,8 @@ def work_hours_between(a: datetime, b: datetime) -> float:
     return round(total, 2)
 
 
-def in_working_hours(t: datetime) -> bool:
-    m = t.astimezone(MSK)
+def in_working_hours(t: datetime, tz: tzinfo = MSK) -> bool:
+    m = t.astimezone(tz)
     return is_working_day(m.date()) and WORK_START_H <= m.hour < WORK_END_H
 
 
@@ -129,9 +208,13 @@ def _link(base_url: str, team: str, post_id: str) -> str:
 def request_stats(
     channels: dict[str, dict[str, dict[str, Any]]], *, start: datetime, end: datetime, now: datetime,
     team_ids: set[str], bot_ids: set[str], usernames: dict[str, str],
-    base_url: str, team_name: str,
+    base_url: str, team_name: str, schedule: DutySchedule | None = None,
 ) -> dict[str, Any]:
-    """Requests to the team from outside, over every request channel: time to the team's first answer."""
+    """Requests to the team from outside, over every request channel: time to the team's first answer.
+
+    Working hours are those of the person on duty when the request came."""
+    schedule = schedule or DutySchedule()
+    by_duty: dict[str, dict[str, int]] = {}
     waits: list[float] = []
     in_time = with_task = n = pending = 0
     rows: list[dict[str, Any]] = []
@@ -150,7 +233,9 @@ def request_stats(
             at = _dt(int(p["create_at"]))
             thread = replies.get(str(p["id"]), [])
             first, who = _first_reaction(p, thread, lambda uid: uid in team_ids, emoji=False)
-            wh = work_hours_between(at, first) if first else work_hours_between(at, min(now, end + timedelta(days=30)))
+            tz = schedule.tz(at)
+            wh = (work_hours_between(at, first, tz) if first
+                  else work_hours_between(at, min(now, end + timedelta(days=30)), tz))
             if first is not None:
                 waits.append(wh)
             ok = first is not None and wh <= REQUEST_NORM_WH
@@ -162,6 +247,11 @@ def request_stats(
                 continue
             in_time += ok
             stat["in_time"] += ok
+            on_duty = schedule.who(at)
+            if on_duty:
+                d = by_duty.setdefault(on_duty, {"total": 0, "in_time": 0})
+                d["total"] += 1
+                d["in_time"] += ok
             task = any(_TASK_RE.search(str(x.get("message") or "")) for x in [p, *thread])
             with_task += task
             if not ok:
@@ -184,6 +274,7 @@ def request_stats(
         "with_task": with_task,
         "with_task_pct": round(100.0 * with_task / n, 1) if n else None,
         "per_channel": per_channel,
+        "by_duty": by_duty,
         "late_list": sorted(rows, key=lambda r: r["created"], reverse=True),
     }
 
@@ -254,34 +345,60 @@ def fmt_wh(wh: float | None) -> str:
 
 
 # ------------------------------------------------------------ alerts
+def _emoji_by_person(p: dict[str, Any], names: tuple[str, ...], is_person: Callable[[str], bool]
+                     ) -> tuple[datetime | None, str]:
+    """Earliest of these emoji on the post by a person: (when, user id)."""
+    best: tuple[int, str] | None = None
+    for rc in _reactions(p):
+        uid = str(rc.get("user_id") or "")
+        if rc.get("emoji_name") in names and uid and is_person(uid):
+            at = int(rc.get("create_at") or 0)
+            if best is None or at < best[0]:
+                best = (at, uid)
+    return (_dt(best[0]), best[1]) if best else (None, "")
+
+
 def alert_stats(
     channels: dict[str, dict[str, dict[str, Any]]], *, start: datetime, end: datetime, now: datetime,
     bot_ids: set[str], usernames: dict[str, str], base_url: str, team_name: str,
+    schedule: DutySchedule | None = None, rules: dict[str, ChannelRule] | None = None,
+    status_since: datetime = STATUS_RULE_SINCE,
 ) -> dict[str, Any]:
-    """Alerts in the duty channels: reaction in time, statuses, noise."""
+    """Alerts in the duty channels: reaction in time, states of unfinished ones, noise."""
+    schedule = schedule or DutySchedule()
+    rules = rules if rules is not None else RULES
     waits: list[float] = []
-    total = in_time = no_status = 0
+    total = in_time = no_status = not_taken = hanging = in_work = 0
     per_channel: dict[str, int] = {}
     late: list[dict[str, Any]] = []
     unhandled: list[dict[str, Any]] = []
-    no_status_list: list[dict[str, Any]] = []
+    open_list: list[dict[str, Any]] = []
+    by_duty: dict[str, dict[str, int]] = {}
+    taken_by: dict[str, int] = {}
     reacted = pending = 0
     horizon = min(now, end)
+    day_h = float(WORK_END_H - WORK_START_H)
 
     def is_person(uid: str) -> bool:
         return uid not in bot_ids
 
     for name, posts in channels.items():
+        rule = rules.get(name) or ChannelRule(name)
         replies = _replies(posts)
-        roots = _roots(posts, start, end)
+        roots = [p for p in _roots(posts, start, end) if rule.keep is None or rule.keep(p)]
         per_channel[name] = len(roots)
         for p in roots:
             total += 1
             at = _dt(int(p["create_at"]))
+            tz = schedule.tz(at)
+            on_duty = schedule.who(at)
             thread = replies.get(str(p["id"]), [])
-            first, _who = _first_reaction(p, thread, is_person)
-            norm = ALERT_NORM_WH if in_working_hours(at) else ALERT_OFF_HOURS_NORM_WH
-            wh = work_hours_between(at, first) if first else work_hours_between(at, horizon)
+            if at >= status_since:
+                first, _who = _emoji_by_person(p, REACTION_EMOJI, is_person)
+            else:
+                first, _who = _first_reaction(p, thread, is_person)
+            norm = rule.norm_wh if in_working_hours(at, tz) else ALERT_OFF_HOURS_NORM_WH
+            wh = work_hours_between(at, first, tz) if first else work_hours_between(at, horizon, tz)
             if first is not None:
                 waits.append(wh)
                 reacted += 1
@@ -290,27 +407,56 @@ def alert_stats(
             if first is None and not due_passed:
                 pending += 1  # the deadline has not passed yet: not judged yet
             in_time += ok
-            status = any(
-                rc.get("emoji_name") in STATUS_EMOJI and is_person(str(rc.get("user_id") or ""))
-                for rc in _reactions(p)
-            )
+            final, _f = _emoji_by_person(p, STATUS_EMOJI, is_person)
+            eyes, taker = _emoji_by_person(p, (TAKEN_EMOJI,), is_person)
+            gone = ":done:" in str(p.get("message") or "")
+            if taker:
+                login = usernames.get(taker, "")
+                taken_by[login] = taken_by.get(login, 0) + 1
             row = {
                 "channel": name, "created": at.astimezone(MSK).strftime("%Y-%m-%d %H:%M"),
                 "title": _title(p), "url": _link(base_url, team_name, str(p["id"])),
                 "reaction_wh": round(wh, 2) if first else None,
                 "reaction": fmt_wh(wh) if first else "нет реакции",
+                "duty": on_duty or "",
             }
             if not ok and due_passed:
                 late.append(row)
-            if not status:
+            state = ""
+            hang_days: float | None = None
+            if final is None and eyes is not None:
+                hang_days = round(work_hours_between(eyes, now, tz) / day_h, 1)
+                state = "взят и висит" if hang_days > HANG_AFTER_DAYS else "в работе"
+            elif final is None and not gone:
+                state = "не взят"
+            counted_not_taken = state == "не взят" and due_passed  # a fresh alert is not late yet
+            if on_duty:
+                d = by_duty.setdefault(on_duty, {"alerts": 0, "judged": 0, "in_time": 0,
+                                                 "not_taken": 0, "hanging": 0})
+                d["alerts"] += 1
+                d["judged"] += not (first is None and not due_passed)
+                d["in_time"] += ok
+                d["not_taken"] += counted_not_taken
+                d["hanging"] += state == "взят и висит"
+            if final is None:
                 no_status += 1
-                task = any(_TASK_RE.search(str(x.get("message") or "")) for x in [p, *thread])
-                age = (now - at).total_seconds() / 86400
-                stale = age > STALE_DAYS and not task
-                if stale:
-                    unhandled.append({**row, "age_days": round(age, 1)})
-                no_status_list.append({**row, "age_days": round(age, 1), "task": "да" if task else "нет",
-                                       "stale": "старше 7 дн. без задачи" if stale else ""})
+            if not state:
+                continue
+            not_taken += counted_not_taken
+            hanging += state == "взят и висит"
+            in_work += state == "в работе"
+            task = any(_TASK_RE.search(str(x.get("message") or "")) for x in [p, *thread])
+            age = (now - at).total_seconds() / 86400
+            stale = age > STALE_DAYS and not task
+            if stale:
+                unhandled.append({**row, "age_days": round(age, 1)})
+            open_list.append({
+                **row, "state": state, "age_days": round(age, 1), "task": "да" if task else "нет",
+                "taken_by": usernames.get(taker, "") if taker else "",
+                "taken_at": eyes.astimezone(MSK).strftime("%Y-%m-%d %H:%M") if eyes else "",
+                "hang_days": hang_days, "gone": "да" if gone else "нет",
+                "stale": "старше 7 дн. без задачи" if stale else "",
+            })
     weeks = max(work_days_count(start, end) / 5.0, 0.2)
     return {
         "total": total,
@@ -322,10 +468,15 @@ def alert_stats(
         "reacted": reacted,
         "reaction_wh_median": _median(waits),
         "no_status": no_status,
+        "not_taken": not_taken,
+        "hanging": hanging,
+        "in_work": in_work,
         "stale": len(unhandled),
+        "by_duty": by_duty,
+        "taken_by": taken_by,
         "late_list": sorted(late, key=lambda r: r["created"], reverse=True)[:300],
         "stale_list": sorted(unhandled, key=lambda r: -r["age_days"])[:300],
-        "no_status_list": sorted(no_status_list, key=lambda r: -r["age_days"])[:300],
+        "no_status_list": sorted(open_list, key=lambda r: (STATE_ORDER[r["state"]], -r["age_days"]))[:300],
     }
 
 

@@ -212,3 +212,5 @@ class Settings(BaseSettings):
     # First day of the DM duty (YYYY-MM-DD). Empty = the alert process is not
     # running yet: alert numbers are shown on the dashboard without a verdict.
     sprint_metrics_duty_start: str = ""
+    # Working day of the person on duty, local time of their Mattermost profile ("10-19").
+    sprint_metrics_duty_work_hours: str = "10-19"
