@@ -218,3 +218,5 @@ class Settings(BaseSettings):
     sprint_metrics_duty_work_hours: str = "10-19"
     # Open requests (core-dino cards and requests without a card) are looked for since this date.
     sprint_metrics_requests_since: str = "2026-09-01"
+    # A user token to read the core-dino group dm-duty if the app refuses the bot (optional).
+    sprint_metrics_dino_token: str = ""

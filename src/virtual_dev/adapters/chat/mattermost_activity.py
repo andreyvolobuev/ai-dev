@@ -7,6 +7,7 @@ users. Plain ``requests`` with the bot token, like the GitLab/Jira readers.
 
 from __future__ import annotations
 
+import re
 from datetime import datetime
 from typing import Any
 
@@ -91,6 +92,29 @@ class MattermostActivityClient:
         """Every post of the thread a post belongs to (root and replies, with reactions)."""
         return dict(self._get(f"/posts/{post_id}/thread").get("posts") or {})
 
+    def dino_group(self, group: str, channel: str, *, token: str = "") -> list[str]:
+        """Logins in a core-dino group («/dino group info <group>»): the app keeps the group,
+        the Mattermost groups API needs a licence. ``token`` - another token to call with
+        (the bot may be refused by the app). Raises on a refusal."""
+        cid = self.channel_id(channel)
+        body = {
+            "path": "/group/cmd/info",
+            "expand": {"acting_user": "summary", "acting_user_access_token": "all", "channel": "summary",
+                       "post": "summary", "root_post": "summary"},
+            "context": {"app_id": "core-dino", "location": "/command/dino/group/info", "user_agent": "webapp",
+                        "channel_id": cid, "team_id": self._team_id},
+            "values": {"groupSelect": {"label": group, "value": group}},
+            "raw_command": f"/dino group info {group}",
+        }
+        headers = {"Authorization": f"Bearer {token}"} if token else None
+        resp = self._session.post(f"{self._base}/plugins/com.mattermost.apps/api/v1/call", json=body,
+                                  headers=headers, timeout=_TIMEOUT)
+        resp.raise_for_status()
+        data = resp.json()
+        if data.get("type") != "ok":
+            raise ChannelUnavailableError(f"dino group {group}: {data.get('text') or data.get('type')}")
+        return parse_dino_members(str(data.get("text") or ""))
+
     def pinned_count(self, channel: str) -> int:
         """Pinned posts in a channel: open alerts (Alertilka pins an alert until it is resolved).
 
@@ -118,3 +142,15 @@ class MattermostActivityClient:
                 out[str(u["id"])] = {"username": str(u.get("username") or ""),
                                      "is_bot": bool(u.get("is_bot")), "timezone": str(zone or "")}
         return out
+
+
+def parse_dino_members(text: str) -> list[str]:
+    """Logins after «Участники:» in core-dino's group info: « - :white_check_mark: login (Имя)»."""
+    if "Участники:" not in text:
+        return []
+    out = []
+    for line in text.split("Участники:", 1)[1].splitlines():
+        m = re.match(r"\s*-\s*(?::[\w+-]+:\s*)?([\w.\-]+)", line)
+        if m:
+            out.append(m.group(1))
+    return out

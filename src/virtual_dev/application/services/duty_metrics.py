@@ -741,3 +741,76 @@ def noisy_alerts(
         out.append({k: v for k, v in r.items() if not k.startswith("_")} | {
             "idle_streak": streak, "tasks": ", ".join(sorted(r["tasks"]))})
     return sorted(out, key=lambda x: (-x["fired"], -x["idle_streak"]))
+
+
+# ------------------------------------------------------------ who is on duty now
+_PERIOD_RE = re.compile(r"(\d{2}\.\d{2}\.\d{4})\s*-\s*(\d{2}\.\d{2}\.\d{4})")
+_HANDOVER_RE = re.compile(r"^\s*Передаю дежурство", re.I)
+_TOOK_RE = re.compile(r"(?<![а-яё])взял(?![а-яё])", re.I)
+_MENTION_RE = re.compile(r"@([\w.\-]+)")
+
+
+def duty_now(
+    tasks: list[dict[str, Any]], handover: dict[str, dict[str, Any]], group: list[str] | None, *,
+    now: datetime, usernames: dict[str, str], jira_url: str, base_url: str, team_name: str,
+    group_error: str = "",
+) -> dict[str, Any]:
+    """The tile «Дежурный»: who is on duty by the open dm-duty issue, and whether the three
+    records agree (the issue, the core-dino group dm-duty, «взял» in the handover thread).
+
+    ``tasks``: dm-duty issues as Jira returns them (key, fields: summary, assignee,
+    created, resolutiondate). ``handover``: posts of the handover channel. ``group``: logins
+    of the group, None if it could not be read (``group_error`` says why)."""
+    if not tasks:
+        return {"login": None, "status": None, "reason": "дежурство не начато", "rows": []}
+    open_tasks = [t for t in tasks if not (t.get("fields") or {}).get("resolutiondate")]
+    task = max(open_tasks, key=lambda t: str((t.get("fields") or {}).get("created") or ""), default=None)
+    f = (task or {}).get("fields") or {}
+    login = ((f.get("assignee") or {}).get("name")) if task else None
+    end = None
+    if task and (m := _PERIOD_RE.search(str(f.get("summary") or ""))):
+        end = datetime.strptime(m.group(2), "%d.%m.%Y").replace(tzinfo=MSK) + timedelta(days=1)
+    roots = [p for p in handover.values() if not p.get("root_id") and _HANDOVER_RE.match(str(p.get("message") or ""))]
+    root = max(roots, key=lambda p: int(p.get("create_at") or 0), default=None)
+    took, took_at = None, None
+    if root is not None:
+        replies = sorted(_replies(handover).get(str(root["id"]), []), key=lambda x: int(x.get("create_at") or 0))
+        hit = next((x for x in replies if _TOOK_RE.search(str(x.get("message") or ""))), None)
+        if hit is not None:
+            took, took_at = usernames.get(str(hit.get("user_id")), ""), _dt(int(hit["create_at"]))
+    reasons = []
+    if not open_tasks:
+        reasons.append("нет задачи смены")
+    elif len(open_tasks) > 1:
+        reasons.append("задач смены " + ("две" if len(open_tasks) == 2 else str(len(open_tasks))))
+    if end is not None and now >= end:
+        reasons.append(f"смена закончилась {(end - timedelta(days=1)).strftime('%d.%m')}, не передана")
+    if group is not None and len(group) == 1 and login and group[0] != login:
+        reasons.append(f"в группе {group[0]}, задача на {login}")
+    if group is not None and len(group) != 1:
+        reasons.append(f"в группе {len(group)} человек")
+    if took and login and took != login:
+        reasons.append(f"взял {took}, задача на {login}")
+    if not took:
+        reasons.append("нет ответа взял")
+    if group is None:
+        reasons.append("группа dm-duty не читается")
+    rows = [
+        {"place": "тред", "who": took or "", "since": took_at.astimezone(MSK).strftime("%Y-%m-%d %H:%M") if took_at else "",
+         "url": _link(base_url, team_name, str(root["id"])) if root is not None else ""},
+        {"place": "группа", "who": ", ".join(group) if group is not None else (group_error or "нет данных"),
+         "since": "", "url": ""},
+        {"place": "задача", "who": login or "", "url": f"{jira_url}/browse/{task.get('key')}" if task else "",
+         "since": _parse_iso(f.get("created")).astimezone(MSK).strftime("%Y-%m-%d %H:%M") if task and f.get("created") else ""},
+    ]
+    return {"login": login, "status": 2 if reasons else 0, "reason": reasons[0] if reasons else "", "rows": rows}
+
+
+def _parse_iso(ts: str) -> datetime:
+    """Jira time «2026-12-08T10:00:00.000+0300»."""
+    for fmt in ("%Y-%m-%dT%H:%M:%S.%f%z", "%Y-%m-%dT%H:%M:%S%z"):
+        try:
+            return datetime.strptime(ts, fmt)
+        except ValueError:
+            pass
+    return datetime.fromisoformat(ts)

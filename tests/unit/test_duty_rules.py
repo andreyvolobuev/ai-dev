@@ -328,3 +328,43 @@ def test_noisy_alerts() -> None:
     cron = by["CronJob x has ended"]
     assert cron["idle_streak"] == 1 and cron["tasks"] == "DM-5"  # ✅ without a task, then ✅ with one
     assert rows[0]["title"] == "Pod yellow-hole-agent was OOMKilled"  # 2 firings, longer idle streak
+
+
+def test_dino_members() -> None:
+    from virtual_dev.adapters.chat.mattermost_activity import parse_dino_members
+
+    text = ("**dm-duty** - Дежурный от Добычи Данных\nОповещения в исходный канал: :white_check_mark: включены\n"
+            "Участники:\n - :white_check_mark: an.volobuev (Андрей Волобуев)\n - k.klimovskikh (Крис)")
+    assert parse_dino_members(text) == ["an.volobuev", "k.klimovskikh"]
+    assert parse_dino_members("**dm-duty**\nУчастники:\n") == []
+
+
+def test_duty_now() -> None:
+    now = datetime(2026, 12, 8, 15, 0, tzinfo=MSK)
+    kw = {"now": now, "usernames": {ME: "an.volobuev", OTHER: "k.klimovskikh"}, "jira_url": "j",
+          "base_url": "https://mm", "team_name": "t"}
+
+    def task(key: str, who: str, period: str = "04.12.2026 - 11.12.2026", closed: bool = False) -> dict:
+        return {"key": key, "fields": {"summary": f"Дежурство DM {period} @{who}", "assignee": {"name": who},
+                                       "created": "2026-12-04T12:00:00.000+0300",
+                                       "resolutiondate": "2026-12-05T12:00:00.000+0300" if closed else None}}
+
+    root = {"id": "h1", "user_id": OTHER, "create_at": ms(now - timedelta(days=4)),
+            "message": "Передаю дежурство с 04.12 по 11.12 @an.volobuev"}
+    took = {"id": "h2", "root_id": "h1", "user_id": ME, "create_at": ms(now - timedelta(days=4)), "message": "Взял!"}
+    thread = {"h1": root, "h2": took}
+    assert dm.duty_now([], thread, ["an.volobuev"], **kw)["reason"] == "дежурство не начато"
+    ok = dm.duty_now([task("DM-1", "an.volobuev")], thread, ["an.volobuev"], **kw)
+    assert ok["status"] == 0 and ok["login"] == "an.volobuev" and ok["reason"] == ""
+    assert [r["place"] for r in ok["rows"]] == ["тред", "группа", "задача"] and ok["rows"][0]["who"] == "an.volobuev"
+    assert dm.duty_now([task("DM-1", "an.volobuev")], {"h1": root}, ["an.volobuev"], **kw)["reason"] == "нет ответа взял"
+    assert dm.duty_now([task("DM-1", "an.volobuev", closed=True)], thread, ["an.volobuev"], **kw)["reason"] == "нет задачи смены"
+    two = [task("DM-1", "an.volobuev"), task("DM-2", "an.volobuev")]
+    assert dm.duty_now(two, thread, ["an.volobuev"], **kw)["reason"] == "задач смены две"
+    old = [task("DM-1", "an.volobuev", "01.12.2026 - 07.12.2026")]
+    assert dm.duty_now(old, thread, ["an.volobuev"], **kw)["reason"] == "смена закончилась 07.12, не передана"
+    assert dm.duty_now([task("DM-1", "an.volobuev")], thread, ["k.klimovskikh"], **kw)["reason"] == \
+        "в группе k.klimovskikh, задача на an.volobuev"
+    assert dm.duty_now([task("DM-1", "an.volobuev")], thread, ["a", "b"], **kw)["reason"] == "в группе 2 человек"
+    assert dm.duty_now([task("DM-1", "k.klimovskikh")], thread, ["k.klimovskikh"], **kw)["reason"] == \
+        "взял an.volobuev, задача на k.klimovskikh"

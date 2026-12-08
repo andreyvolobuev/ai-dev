@@ -123,6 +123,8 @@ class _ChatHistorySource(Protocol):
 # transport source, feature-parser-ui: the Krusenstern UI).
 REQUEST_CHANNELS = ("team-data-mining", "feature-parsing-schedules-ppnot", "feature-parser-ui")
 CARD_CHANNELS = ("data-mining-help", "data-mining-help-pts")  # core-dino request cards
+HANDOVER_CHANNEL = "data-mining-this"  # «Передаю дежурство ...» threads
+DUTY_GROUP = "dm-duty"  # core-dino group Alertilka mentions
 POKER_CHANNEL = "dm-planning-poker"
 # data-mining-help is the team's private discussion of a request, not an
 # alert and not an answer to the customer: it is not read here.
@@ -159,10 +161,12 @@ class SprintMetricsCollector:
         duty_channels: tuple[str, ...] = DUTY_CHANNELS,
         duty_start: date | None = None,
         requests_since: date | None = None,
+        dino_token: str = "",
     ) -> None:
         # The duty process starts on this day; before it alerts are shown without a verdict.
         self._duty_start = duty_start
         self._requests_since = requests_since or date(2026, 9, 1)
+        self._dino_token = dino_token
         self._mm = mattermost
         self._duty_channels = duty_channels
         self._chat: dict[str, Any] = {}
@@ -484,6 +488,39 @@ class SprintMetricsCollector:
                 return dict(seen)
         return {}
 
+    async def _duty_now(self, tasks: list[dict[str, Any]], users: dict[str, dict[str, Any]]) -> dict[str, Any] | None:
+        """Who is on duty now and whether the dm-duty issue, the core-dino group and the
+        handover thread agree."""
+        mm = self._mm
+        if mm is None:
+            return None
+        now = datetime.now(UTC)
+        handover: dict[str, dict[str, Any]] = {}
+        try:
+            handover = await asyncio.to_thread(mm.posts_since, HANDOVER_CHANNEL, now - timedelta(days=60))
+        except Exception as exc:
+            logger.warning("sprint metrics: {} unavailable: {}", HANDOVER_CHANNEL, exc)
+        group: list[str] | None = None
+        error = ""
+        # The bot's own token first; a user token from the settings if the app refuses the bot.
+        for token in ["", *([self._dino_token] if self._dino_token else [])]:
+            try:
+                group = await asyncio.to_thread(mm.dino_group, DUTY_GROUP, HANDOVER_CHANNEL, token=token)
+                error = ""
+                break
+            except Exception as exc:
+                error = f"нет доступа: {exc}"[:120]
+                logger.warning("sprint metrics: core-dino group {}: {}", DUTY_GROUP, exc)
+        names = {uid: u.get("username", "") for uid, u in users.items()}
+        ids = sorted({str(p.get("user_id")) for p in handover.values()} - set(names))
+        if ids:
+            try:
+                names.update({u: x.get("username", "") for u, x in (await asyncio.to_thread(mm.users, ids)).items()})
+            except Exception:
+                logger.warning("sprint metrics: handover users failed")
+        return duty_metrics.duty_now(tasks, handover, group, now=now, usernames=names, jira_url=self._jira_url,
+                                     base_url=mm.base_url, team_name=mm.team, group_error=error)
+
     async def _load_alert_tasks(self) -> None:
         """Tasks opened for alerts (dm-alert), once per tick, and which are in an open sprint."""
         try:
@@ -641,6 +678,7 @@ class SprintMetricsCollector:
         except Exception:
             logger.exception("sprint metrics: mattermost users failed")
             return
+        duty_tasks: list[dict[str, Any]] = []
         task_closed: dict[str, bool] = {}
         keys = sorted({
             k for name, posts in channels.items() if name in self._duty_channels
@@ -661,7 +699,9 @@ class SprintMetricsCollector:
                 logger.warning("sprint metrics: task keys of alerts failed")
         schedule = duty_metrics.DutySchedule()
         try:
-            raw = await asyncio.to_thread(self._client.raw_search, DUTY_LABEL_JQL, ["assignee", "reporter", "created"])
+            raw = await asyncio.to_thread(self._client.raw_search, DUTY_LABEL_JQL,
+                                          ["assignee", "reporter", "created", "summary", "resolutiondate"])
+            duty_tasks = raw
             for i in raw:
                 f = i.get("fields") or {}
                 person = (f.get("assignee") or f.get("reporter") or {}).get("name")
@@ -675,7 +715,9 @@ class SprintMetricsCollector:
                 schedule.zones = {u["username"]: u.get("timezone", "") for u in prof.values()}
         except Exception:
             logger.exception("sprint metrics: duty shifts failed, working hours by Moscow")
+        duty_now = await self._duty_now(duty_tasks, users)
         self._chat = {
+            "duty_now": duty_now,
             "channels": channels,
             "loaded_since": loaded_since,
             "schedule": schedule,
@@ -719,6 +761,8 @@ class SprintMetricsCollector:
                 if start <= at < end:
                     shifts[login] = shifts.get(login, 0) + 1
             out["alerts"]["shifts"] = shifts
+            if end >= now and c.get("duty_now") is not None:
+                out["duty_now"] = c["duty_now"]
             if end >= now:  # the running sprint: noisy alerts of the last 7 days
                 open_tasks = {str(i.get("key")) for i in self._alert_raw
                               if not (i.get("fields") or {}).get("resolutiondate")}
