@@ -216,3 +216,16 @@ def test_alert_tasks_tile_norm_steps() -> None:
         assert tile(rows)["status"] == 3 and tile(rows)["label"] == "5"
     finally:
         fm.process_row, fm.pipeline_row = orig, orig_p
+
+
+def test_old_reply_does_not_take_an_alert_into_work() -> None:
+    # Before the rule a reply counted as a reaction, but the alert is still not taken: it is late now.
+    t = datetime(2026, 12, 7, 11, 0, tzinfo=MSK)
+    posts = [alert("a", t), reply("r1", "a", t + timedelta(minutes=2))]
+    r = dm.alert_stats({"data-mining-alerts": {p["id"]: p for p in posts}},
+                       start=datetime(2026, 11, 30, tzinfo=MSK), end=datetime(2026, 12, 14, tzinfo=MSK),
+                       now=datetime(2026, 12, 8, 16, 0, tzinfo=MSK), bot_ids={BOT}, usernames=NAMES,
+                       base_url="m", team_name="t")
+    row = r["no_status_list"][0]
+    assert r["in_time"] == 1 and row["state"] == "не взят" and r["not_taken"] == 1
+    assert row["due"].startswith("просрочен на")

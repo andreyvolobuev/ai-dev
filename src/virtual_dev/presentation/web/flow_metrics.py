@@ -1282,6 +1282,14 @@ def build_router(factory: async_sessionmaker[AsyncSession]) -> APIRouter:
         """When the data was last collected, for the dashboard header («Данные на ...»)."""
         rows = await rows_sorted()
         times = [r.computed_at for r in rows if r.computed_at is not None]
+        # The duty's queue is refreshed every 30 minutes apart from the full run.
+        for r in rows:
+            at = (r.process_json or {}).get("alerts_at")
+            if at:
+                try:
+                    times.append(datetime.fromisoformat(at))
+                except ValueError:
+                    pass
         if not times:
             return [{"text": "нет данных"}]
         at = max(times).astimezone(timezone(timedelta(hours=3)))

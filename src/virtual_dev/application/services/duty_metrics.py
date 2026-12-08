@@ -443,7 +443,10 @@ def alert_stats(
                 state = "взят и висит" if hang_days > HANG_AFTER_DAYS else "в работе"
             elif final is None and not gone:
                 state = "не взят"
-            counted_not_taken = state == "не взят" and due_passed  # a fresh alert is not late yet
+            # The queue is about now: how long the alert waits without 👀 (an old reply in the
+            # thread, counted as a reaction before STATUS_RULE_SINCE, does not take it).
+            waited = work_hours_between(at, now, tz) if state == "не взят" else 0.0
+            counted_not_taken = state == "не взят" and waited > norm  # a fresh alert is not late yet
             if on_duty:
                 d = by_duty.setdefault(on_duty, {"alerts": 0, "judged": 0, "in_time": 0,
                                                  "not_taken": 0, "hanging": 0})
@@ -464,7 +467,7 @@ def alert_stats(
             stale = age > STALE_DAYS and not task
             if stale:
                 unhandled.append({**row, "age_days": round(age, 1)})
-            due_wh = round(norm - wh, 2) if state == "не взят" else None
+            due_wh = round(norm - waited, 2) if state == "не взят" else None
             open_list.append({
                 **row, "state": state, "due_wh": due_wh,
                 "due": "" if due_wh is None else (
@@ -491,12 +494,12 @@ def alert_stats(
         "stale": len(unhandled),
         "by_duty": by_duty,
         "taken_by": taken_by,
-        "late_list": sorted(late, key=lambda r: r["created"], reverse=True)[:300],
-        "stale_list": sorted(unhandled, key=lambda r: -r["age_days"])[:300],
+        "late_list": sorted(late, key=lambda r: r["created"], reverse=True)[:2000],
+        "stale_list": sorted(unhandled, key=lambda r: -r["age_days"])[:2000],
         "no_status_list": sorted(open_list, key=lambda r: (
-            STATE_ORDER[r["state"]], r["due_wh"] if r["due_wh"] is not None else 0, -r["age_days"]))[:300],
+            STATE_ORDER[r["state"]], r["due_wh"] if r["due_wh"] is not None else 0, -r["age_days"]))[:2000],
         "construction_no_task": len(no_task_list),
-        "construction_no_task_list": sorted(no_task_list, key=lambda r: r["created"])[:300],
+        "construction_no_task_list": sorted(no_task_list, key=lambda r: r["created"])[:2000],
     }
 
 
