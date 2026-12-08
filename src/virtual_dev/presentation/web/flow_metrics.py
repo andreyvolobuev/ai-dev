@@ -1369,6 +1369,7 @@ def build_router(factory: async_sessionmaker[AsyncSession]) -> APIRouter:
             "alerts_stale": (proc.get("alerts") or {}).get("stale_list") or [],
             "alerts_no_status": (proc.get("alerts") or {}).get("no_status_list") or [],
             "alert_tasks": (proc.get("alert_tasks") or {}).get("open_list") or [],
+            "alerts_noisy": (proc.get("alerts") or {}).get("noisy") or [],
             "requests_open": (proc.get("requests_queue") or {}).get("list") or [],
             "construction_no_task": (proc.get("alerts") or {}).get("construction_no_task_list") or [],
             "retro_open": (proc.get("retro") or {}).get("open_list") or [],

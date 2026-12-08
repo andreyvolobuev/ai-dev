@@ -649,3 +649,95 @@ def _request_row(state: str, url: str, channel: str, at: datetime, now: datetime
         "answer": fmt_wh(work_hours_between(at, answer, tz)) if answer is not None else "",
         "tasks": ", ".join(keys), "card": card,
     }
+
+
+# ------------------------------------------------------------ noisy alerts (weekly review)
+_NEW_RE = re.compile(r"^#+\s*~*\s*NEW:\s*(.+?)(?:~~|\u2063|$)", re.M)
+_ID_RE = re.compile(r"\s*\((?:channel )?ID:? ?\d+\)\s*$")
+# A pod's replica set hash (has a digit) and pod hash: «yellow-hole-agent-6d85dd4bb9-9mdf8».
+_POD_RE = re.compile(r"-(?=[a-z0-9]*\d)[a-z0-9]{6,10}-[a-z0-9]{5}\b")
+_REMINDER_RE = re.compile(r"^#+\s*~*\s*REMINDER:")
+_NUM_RE = re.compile(r"\d+")
+NOISE_DAYS = 7
+
+
+def alert_name(post: dict[str, Any], rule: ChannelRule | None = None) -> str | None:
+    """Alert name of an Alertilka post, without «(ID n)» and pod hashes; None if not a firing.
+    A post a channel rule keeps (e.g. greeder errors) is named by its first line, numbers as N."""
+    msg = str(post.get("message") or "")
+    m = _NEW_RE.match(msg)
+    if m:
+        name = _ID_RE.sub("", m.group(1).strip().rstrip(".").strip())
+        return _POD_RE.sub("", name).strip()
+    if rule is not None and rule.keep is not None and rule.keep(post):
+        return _NUM_RE.sub("N", msg.split("\n")[0]).strip()
+    return None
+
+
+def noisy_alerts(
+    channels: dict[str, dict[str, dict[str, Any]]], *, now: datetime, bot_ids: set[str],
+    base_url: str, team_name: str, rules: dict[str, ChannelRule] | None = None,
+    open_alert_tasks: set[str] | None = None, days: int = NOISE_DAYS,
+) -> list[dict[str, Any]]:
+    """One row per alert and channel over the last ``days`` days: firings (new roots and
+    PROBLEM repeats in an open thread), the days before, gone by itself, with a status,
+    the last firings in a row with nothing done, reminders, an open dm-alert task."""
+    rules = rules if rules is not None else RULES
+    open_alert_tasks = open_alert_tasks or set()
+    week, prev = now - timedelta(days=days), now - timedelta(days=2 * days)
+
+    def is_person(uid: str) -> bool:
+        return uid not in bot_ids
+
+    rows: dict[tuple[str, str], dict[str, Any]] = {}
+    for chan, posts in channels.items():
+        rule = rules.get(chan)
+        replies = _replies(posts)
+        for root in posts.values():
+            if root.get("root_id") or root.get("delete_at"):
+                continue
+            name = alert_name(root, rule)
+            if name is None:
+                continue
+            thread = sorted(replies.get(str(root["id"]), []), key=lambda x: int(x.get("create_at") or 0))
+            times = [_dt(int(root["create_at"]))] + [
+                _dt(int(x["create_at"])) for x in thread
+                if alert_name(x) and "PROBLEM" in str(x.get("message") or "") and not is_person(str(x.get("user_id")))]
+            reminders = [x for x in thread if _REMINDER_RE.match(str(x.get("message") or ""))
+                         and _dt(int(x["create_at"])) >= week]
+            status, _u = _emoji_by_person(root, REACTION_EMOJI, is_person)
+            checked, _c = _emoji_by_person(root, ("white_check_mark", "heavy_check_mark"), is_person)
+            gone = ":done:" in str(root.get("message") or "")
+            keys = {k for x in [root, *thread] for k in _TASK_RE.findall(str(x.get("message") or ""))}
+            idle = (gone and status is None) or (checked is not None and not keys)
+            r = rows.setdefault((chan, name), {
+                "title": name, "channel": chan, "fired": 0, "before": 0, "gone": 0, "status": 0,
+                "reminders": 0, "tasks": set(), "_events": [], "_last": None, "url": ""})
+            r["reminders"] += len(reminders)
+            r["tasks"] |= keys & open_alert_tasks
+            for t in times:
+                if t >= week:
+                    r["fired"] += 1
+                    r["gone"] += gone and status is None
+                    r["status"] += status is not None
+                    r["_events"].append((t, idle, gone or status is not None))
+                    if r["_last"] is None or t > r["_last"]:
+                        r["_last"], r["url"] = t, _link(base_url, team_name, str(root["id"]))
+                elif t >= prev:
+                    r["before"] += 1
+    out = []
+    for r in rows.values():
+        if not r["fired"] and not r["reminders"]:
+            continue
+        streak = 0
+        for _t, idle, decided in sorted(r["_events"], reverse=True):
+            if not decided:
+                continue  # still open and untouched: not decided yet
+            if not idle:
+                break
+            streak += 1
+        if not r["fired"] and r["reminders"]:
+            r["url"] = r["url"] or ""
+        out.append({k: v for k, v in r.items() if not k.startswith("_")} | {
+            "idle_streak": streak, "tasks": ", ".join(sorted(r["tasks"]))})
+    return sorted(out, key=lambda x: (-x["fired"], -x["idle_streak"]))

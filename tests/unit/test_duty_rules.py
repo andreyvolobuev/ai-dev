@@ -287,3 +287,44 @@ def test_request_queue() -> None:
     assert r["hanging"] == 2 and r["open"] == 5
     assert [x["url"].rsplit("/", 1)[1] for x in r["list"]][0] == "s2"  # the most overdue unanswered first
     assert "c3" in r["taken_seen"] and "c4" in r["taken_seen"]
+
+
+def test_noisy_alerts() -> None:
+    now = datetime(2026, 12, 8, 20, 0, tzinfo=MSK)
+
+    def fire(pid: str, at: datetime, name: str, done: bool = True, reactions=()) -> dict:
+        head = f"#### ~~NEW: {name}⁣~~ :done:" if done else f"#### NEW: {name}⁣"
+        return alert(pid, at, msg=head + "\n\n‼️ **PROBLEM**: x", reactions=reactions)
+
+    def bot_reply(pid: str, root: str, at: datetime, text: str) -> dict:
+        return {"id": pid, "root_id": root, "user_id": BOT, "create_at": ms(at), "message": text}
+
+    d = timedelta(days=1)
+    posts = [
+        fire("a1", now - 1 * d, "Pod yellow-hole-agent-6d85dd4bb9-9mdf8 was OOMKilled"),
+        fire("a2", now - 2 * d, "Pod yellow-hole-agent-6d85dd4bb9-qqqq6 was OOMKilled"),
+        fire("a3", now - 9 * d, "Pod yellow-hole-agent-6d85dd4bb9-b5vdx was OOMKilled"),  # the week before
+        fire("b1", now - 1 * d, "krasnaya-polyana-lifts (ID 101)"),
+        bot_reply("b1r", "b1", now - 1 * d + timedelta(hours=1), "#### NEW: krasnaya-polyana-lifts (ID 101)\n✅ **RESOLVE**: ok"),
+        fire("c1", now - 3 * d, "Горпарковки (ID 202)", done=False, reactions=[(ME, "eyes", now - 3 * d)]),
+        bot_reply("c1p", "c1", now - 2 * d, "#### NEW: Горпарковки (ID 202)\n‼️ **PROBLEM**: again"),
+        bot_reply("c1r", "c1", now - 1 * d, "#### REMINDER: Горпарковки (ID 202)"),
+        bot_reply("c1m", "c1", now - 1 * d, "#### NEW: Горпарковки (ID 202)\n**MANUAL_RESOLVE**"),
+        fire("e1", now - 4 * d, "CronJob x has ended", reactions=[(ME, "white_check_mark", now - 4 * d)]),
+        fire("e2", now - 5 * d, "CronJob x has ended", reactions=[(ME, "white_check_mark", now - 5 * d)]),
+        reply("e2r", "e2", now - 5 * d, user=ME) | {"message": "DM-5"},
+        {"id": "h1", "user_id": OTHER, "create_at": ms(now - d), "message": "@k.klimovskikh посмотри"},
+    ]
+    rows = dm.noisy_alerts({"data-mining-alerts": {p["id"]: p for p in posts}}, now=now, bot_ids={BOT},
+                           base_url="https://mm", team_name="t", open_alert_tasks={"DM-5"})
+    by = {r["title"]: r for r in rows}
+    assert set(by) == {"Pod yellow-hole-agent was OOMKilled", "krasnaya-polyana-lifts", "Горпарковки",
+                       "CronJob x has ended"}
+    pod = by["Pod yellow-hole-agent was OOMKilled"]
+    assert (pod["fired"], pod["before"], pod["gone"], pod["status"], pod["idle_streak"]) == (2, 1, 2, 0, 2)
+    assert by["krasnaya-polyana-lifts"]["fired"] == 1  # the RESOLVE reply is not a firing
+    g = by["Горпарковки"]
+    assert (g["fired"], g["status"], g["reminders"], g["idle_streak"]) == (2, 2, 1, 0)  # PROBLEM repeat counts
+    cron = by["CronJob x has ended"]
+    assert cron["idle_streak"] == 1 and cron["tasks"] == "DM-5"  # ✅ without a task, then ✅ with one
+    assert rows[0]["title"] == "Pod yellow-hole-agent was OOMKilled"  # 2 firings, longer idle streak

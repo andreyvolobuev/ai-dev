@@ -614,6 +614,8 @@ class SprintMetricsCollector:
         for name in (*REQUEST_CHANNELS, POKER_CHANNEL, *self._duty_channels):
             rule = duty_metrics.RULES.get(name)
             frm = recent if rule is not None and rule.recent_only else since
+            if rule is not None:  # the weekly noise review looks two weeks back
+                frm = min(frm, now - timedelta(days=2 * duty_metrics.NOISE_DAYS + 1))
             try:
                 channels[name] = await asyncio.to_thread(mm.posts_since, name, frm)
                 loaded_since[name] = frm
@@ -717,6 +719,12 @@ class SprintMetricsCollector:
                 if start <= at < end:
                     shifts[login] = shifts.get(login, 0) + 1
             out["alerts"]["shifts"] = shifts
+            if end >= now:  # the running sprint: noisy alerts of the last 7 days
+                open_tasks = {str(i.get("key")) for i in self._alert_raw
+                              if not (i.get("fields") or {}).get("resolutiondate")}
+                out["alerts"]["noisy"] = duty_metrics.noisy_alerts(
+                    duty, now=now, bot_ids=c["bot_ids"], base_url=mm.base_url, team_name=mm.team,
+                    open_alert_tasks=open_tasks)
         return out
 
     async def _poker_titles(self, out: dict[str, Any]) -> None:
