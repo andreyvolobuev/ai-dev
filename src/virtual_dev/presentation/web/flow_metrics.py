@@ -893,7 +893,7 @@ def sprint_kpi(rows: list[SprintMetricsRow], cur: SprintMetricsRow) -> list[dict
         miss = al.get("unavailable") or []
         out.append(_row("Дежурство", "Алерты с реакцией в срок", al.get("in_time_pct"), "%",
                         "от 95%", duty(_status(al.get("in_time_pct"), lambda x: x >= 95, lambda x: x >= 80)),
-                        f"Статус человека на алерте (👀, ✅ или 🏗) за 4 раб. ч, в krusenstern-high-sla-alerts за 1 "
+                        f"Статус человека на алерте (👀, ✅ или 🚧) за 4 раб. ч, в krusenstern-high-sla-alerts за 1 "
                         f"(пришёл вне рабочего времени дежурного - за 2 раб. ч утра). "
                         f"Отреагировали на {al.get('reacted', '-')} из {al.get('total')}, из них медианно "
                         f"за {al.get('reaction_wh_median')} раб. ч"
@@ -901,11 +901,11 @@ def sprint_kpi(rows: list[SprintMetricsRow], cur: SprintMetricsRow) -> list[dict
         if al.get("not_taken") is not None:
             out.append(_row("Дежурство", "Алерты не взяты", al.get("not_taken"), "шт", "0",
                             duty(_zero(al.get("not_taken"))),
-                            "Без 👀, ✅ и 🏗 от человека, срок реакции прошёл. Погасшие (:done:) "
+                            "Без 👀, ✅ и 🚧 от человека, срок реакции прошёл. Погасшие (:done:) "
                             f"до того, как их взяли, не считаются. В работе сейчас: {al.get('in_work')}. Список внизу"))
             out.append(_row("Дежурство", "Алерты взяты и висят", al.get("hanging"), "шт", "0",
                             duty(_zero(al.get("hanging"))),
-                            "Взяты (👀), но больше рабочего дня без ✅ или 🏗. Список внизу"))
+                            "Взяты (👀), но больше рабочего дня без ✅ или 🚧. Список внизу"))
         out.append(_row("Дежурство", "Алертов в неделю", al.get("per_week"), "шт", usual_norm("alerts_per_week"),
                         duty(not_above_usual(al.get("per_week"), "alerts_per_week")),
                         f"Шум в каналах дежурного. Обычно {usual('alerts_per_week')}. По каналам: "

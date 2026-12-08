@@ -11,12 +11,12 @@ Rules come from the DM process «Работа с алертами и ответ�
 * **alerts** — every root post in the duty channels (bot alerts and
   @dm-help threads; a channel may keep only some posts, see ``ChannelRule``).
   From ``STATUS_RULE_SINCE`` the reaction is a status emoji of a person on the
-  root post: 👀 eyes (taken; who put it leads the alert), ✅ (closed) or 🏗
+  root post: 👀 eyes (taken; who put it leads the alert), ✅ (closed) or 🚧
   (waiting for a Jira task); a reply in the thread or another emoji is not a
   reaction. Before that date any reply or emoji of a person counted.
   Deadline: the channel's norm (4 working hours, 1 for high-SLA); an alert that
   came outside working hours — 2 working hours of the next working day.
-  An alert without ✅/🏗 is «не взят» (no 👀; an alert Alertilka marked
+  An alert without ✅/🚧 is «не взят» (no 👀; an alert Alertilka marked
   :done: before anyone took it is closed), «в работе» (👀 not older than one
   working day) or «взят и висит».
 
