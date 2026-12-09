@@ -937,7 +937,8 @@ def sprint_kpi(rows: list[SprintMetricsRow], cur: SprintMetricsRow) -> list[dict
         miss = al.get("unavailable") or []
         out.append(_row("Дежурство", "Алерты с реакцией в срок", al.get("in_time_pct"), "%",
                         "от 95%", duty(_status(al.get("in_time_pct"), lambda x: x >= 95, lambda x: x >= 80)),
-                        f"Статус человека на алерте (👀, ✅ или 🚧) за 4 раб. ч, в krusenstern-high-sla-alerts за 1 "
+                        f"Статус человека на алерте (👀, ✅ или 🚧) за 4 раб. ч, за 1 в krusenstern-high-sla-alerts и в data-mining-alerts, если сервис DM на проде лёг "
+                        f"или остановлен регулярный сбор Rainbow "
                         f"(пришёл ночью или в выходной - до 12:00 следующего рабочего дня, то есть 2 часа от начала рабочего дня дежурного). "
                         f"Отреагировали на {al.get('reacted', '-')} из {al.get('total')}, из них медианно "
                         f"за {al.get('reaction_wh_median')} раб. ч"

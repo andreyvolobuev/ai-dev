@@ -454,3 +454,38 @@ def test_duty_task_title_without_login() -> None:
             assert r["status"] == 0
         else:
             assert r["reason"] == "смена закончилась 11.12, не передана"
+
+
+def _down(svc: str, env: str = "production") -> str:
+    return (f"#### NEW: Web application {svc}.sd-data-mining.svc:80/healthcheck is down\n\n"
+            f"```\nsource      : DM infra integration webhook\nenvironment : {env}\n```")
+
+
+def _schedule(source: str = "Rainbow", text: str = "Финализация не прошла, расписание остановлено") -> str:
+    return f"#### NEW: Расписание `DM-2317/russia-30/pskov` (ID 814)\n\n**PROBLEM**: {text}\n\nsource : {source}"
+
+
+def test_urgent_kinds_in_data_mining_alerts() -> None:
+    rule = dm.RULES["data-mining-alerts"]
+    norm = lambda msg: rule.norm_for({"message": msg})  # noqa: E731
+    assert norm(_down("rapid")) == 1.0 and norm(_down("bellingshausen")) == 1.0
+    assert norm(_down("pts-production-api")) == 1.0
+    assert norm(_down("rapid", env="staging")) == 4.0
+    assert norm(_down("purple-duck")) == 4.0
+    for stand in ("dm-3570-bellingshausen", "dm3570-rapid", "ai-dev-dm-2911-back-bellingshausen",
+                  "tns-dm3627-bellingshausen", "stats-dm3702-bellingshausen", "colors-bellingshausen"):
+        assert norm(_down(stand)) == 4.0, stand
+    assert norm(_schedule()) == 1.0
+    assert norm(_schedule(source="Rapid")) == 4.0
+    assert norm(_schedule(text="Финализация не прошла")) == 4.0
+    assert norm("NEW: parser failed") == 4.0
+    assert dm.RULES["dm-sources-alerts"].norm_for({"message": _down("rapid")}) == 4.0
+
+
+def test_urgent_alert_is_late_after_one_working_hour() -> None:
+    t = datetime(2026, 12, 15, 11, 0, tzinfo=MSK)  # Tuesday, working time
+    posts = [alert("down", t, msg=_down("rapid")), alert("plain", t)]
+    r = run(posts, now=t + timedelta(hours=2))
+    rows = {row["url"].rsplit("/", 1)[1]: row for row in r["no_status_list"]}
+    assert rows["down"]["due"].startswith("просрочен") and rows["plain"]["due"].startswith("осталось")
+    assert r["not_taken"] == 1

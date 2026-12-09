@@ -14,7 +14,8 @@ Rules come from the DM process «Работа с алертами и ответ�
   root post: 👀 eyes (taken; who put it leads the alert), ✅ (closed) or 🚧
   (waiting for a Jira task); a reply in the thread or another emoji is not a
   reaction. Before that date any reply or emoji of a person counted.
-  Deadline: the channel's norm (4 working hours, 1 for high-SLA); an alert that
+  Deadline: the channel's norm (4 working hours, 1 for high-SLA and for the
+  urgent kinds of data-mining-alerts, see ``_urgent_dm_alert``); an alert that
   came outside working hours — 2 working hours of the next working day.
   An alert without ✅/🚧 is «не взят» (no 👀; an alert Alertilka marked
   :done: before anyone took it is closed), «в работе» (👀 not older than one
@@ -59,6 +60,28 @@ def _greeder_error(p: dict[str, Any]) -> bool:
     return msg.startswith(":x:") and "завершилась c ошибкой" in msg
 
 
+# Playbook of the person on duty: urgent kinds of alerts in data-mining-alerts (1 working hour).
+URGENT_NORM_WH = 1.0
+_DOWN_RE = re.compile(r"Web application ([\w-]+)\.[\w-]+\.svc:\d+\S* is down")
+_PROD_RE = re.compile(r"environment\s*:\s*production")
+DOWN_URGENT_SERVICES = ("rapid", "bellingshausen", "krusenstern", "greeder", "pts-production", "alertilka")
+_FEATURE_STAND_RE = re.compile(r"^(dm-?\d+|ai-dev-|tns-|stats-|colors-)")
+_SCHEDULE_RE = re.compile(r"Расписание `[^`]+` \(ID \d+\)")
+_RAINBOW_RE = re.compile(r"source\s*:\s*Rainbow")
+
+
+def _urgent_dm_alert(p: dict[str, Any]) -> bool:
+    """A DM service is down on prod, or a regular Rainbow collection is stopped."""
+    msg = str(p.get("message") or "")
+    head = msg.split("\n", 1)[0]
+    down = _DOWN_RE.search(head)
+    if down:
+        svc = down.group(1)
+        return (bool(_PROD_RE.search(msg)) and any(k in svc for k in DOWN_URGENT_SERVICES)
+                and not _FEATURE_STAND_RE.match(svc))
+    return bool(_SCHEDULE_RE.search(head)) and "расписание остановлено" in msg and bool(_RAINBOW_RE.search(msg))
+
+
 @dataclass(frozen=True)
 class ChannelRule:
     """A duty channel: which root posts are alerts and the reaction deadline."""
@@ -67,11 +90,15 @@ class ChannelRule:
     norm_wh: float = 4.0
     keep: Callable[[dict[str, Any]], bool] | None = None
     recent_only: bool = False  # a huge channel: read only the sprint being computed
+    urgent: Callable[[dict[str, Any]], bool] | None = None  # these alerts get URGENT_NORM_WH
+
+    def norm_for(self, p: dict[str, Any]) -> float:
+        return URGENT_NORM_WH if self.urgent is not None and self.urgent(p) else self.norm_wh
 
 
 # The one place to add a duty channel.
 DUTY_CHANNEL_RULES: tuple[ChannelRule, ...] = (
-    ChannelRule("data-mining-alerts"),
+    ChannelRule("data-mining-alerts", urgent=_urgent_dm_alert),
     ChannelRule("dm-sources-alerts"),
     ChannelRule("pts-alerts"),
     ChannelRule("sd-bots-alerts"),
@@ -403,7 +430,7 @@ def alert_stats(
                 first, _who = _emoji_by_person(p, REACTION_EMOJI, is_person)
             else:
                 first, _who = _first_reaction(p, thread, is_person)
-            norm = rule.norm_wh if in_working_hours(at, tz) else ALERT_OFF_HOURS_NORM_WH
+            norm = rule.norm_for(p) if in_working_hours(at, tz) else ALERT_OFF_HOURS_NORM_WH
             wh = work_hours_between(at, first, tz) if first else work_hours_between(at, horizon, tz)
             if first is not None:
                 waits.append(wh)
