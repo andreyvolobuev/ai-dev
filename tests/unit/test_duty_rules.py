@@ -438,3 +438,19 @@ def test_tiles_with_the_same_short_name() -> None:
             {"metric": "Алерты взяты и висят", "value": "0", "num": 0.0, "norm": "0", "status": 0}]
     c = kpi_canvas(rows)
     assert c[f"t{requests}_value"].startswith("19") and c[f"t{alerts}_value"].startswith("0")
+
+
+def test_duty_task_title_without_login() -> None:
+    now = datetime(2026, 12, 12, 15, 0, tzinfo=MSK)
+    kw = {"now": now, "usernames": {ME: "an.volobuev"}, "jira_url": "j", "base_url": "https://mm", "team_name": "t"}
+    thread = {"h1": {"id": "h1", "user_id": OTHER, "create_at": ms(now), "message": "Передаю дежурство с 11.12 по 18.12"},
+              "h2": {"id": "h2", "root_id": "h1", "user_id": ME, "create_at": ms(now), "message": "взял"}}
+    for title in ("Дежурство DM 11.12.2026 - 18.12.2026", "Дежурство DM 04.12.2026 - 11.12.2026 @k.klimovskikh"):
+        task = {"key": "DM-1", "fields": {"summary": title, "assignee": {"name": "an.volobuev"},
+                                          "created": "2026-12-11T12:00:00.000+0300", "resolutiondate": None}}
+        r = dm.duty_now([task], thread, ["an.volobuev"], **kw)
+        assert r["login"] == "an.volobuev"  # from the assignee, never from @login in the title
+        if "18.12" in title:
+            assert r["status"] == 0
+        else:
+            assert r["reason"] == "смена закончилась 11.12, не передана"
