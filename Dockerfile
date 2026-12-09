@@ -28,6 +28,10 @@ RUN apt-get update \
 
 RUN pip install --no-cache-dir uv==0.9.5
 
+# Nexus and docker-hub sometimes time out; give uv more time and retries.
+ENV UV_HTTP_TIMEOUT=120 \
+    UV_HTTP_RETRIES=5
+
 WORKDIR ${WORKDIR_PATH}
 
 # Layer 1: deps only — cached unless pyproject.toml / uv.lock changes.
