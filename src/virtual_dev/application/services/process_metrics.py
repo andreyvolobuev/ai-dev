@@ -5,7 +5,7 @@ dashboards read. Norms are agreed with the team lead (Dec 2026):
 
 * scope change: an issue enters a running sprint only if it is
   Blocker/Critical and the team lead or the tech lead put the
-  ``dm-tl-approved`` label on it (dm-qa and analytics tasks excepted);
+  ``dm-tl-approved`` label on it (dm-qa, analytics and the dm-duty shift task excepted);
 * after the sprint starts every sprint issue has an assignee;
 * code review: first reviewer response within 1 working day, merge
   within 4 working days, comments follow the team convention
@@ -39,7 +39,7 @@ URGENT_PRIORITIES = ("Blocker", "Critical")
 SUP_LABEL = "dmp-sup"
 RETRO_LABEL = "retro-action-item"
 # QA tasks enter a running sprint by design (agreed Dec 2026): not a scope violation.
-SCOPE_EXEMPT_LABELS = ("dm-qa", "analytics")
+SCOPE_EXEMPT_LABELS = ("dm-qa", "analytics", DUTY_LABEL)  # the duty shift task is added on its first day
 # A mid-sprint addition is legal only if urgent AND approved on the daily by the
 # team lead or the tech lead with this label (rule since Dec 2026).
 APPROVED_LABEL = "dm-tl-approved"

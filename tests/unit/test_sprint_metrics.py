@@ -129,3 +129,14 @@ def test_closed_before_start_is_not_in_the_plan() -> None:
     det = {**_details(), "DM-7": IssueDetail("DM-7", ("dmp-bus",), (4,))}
     alice = _by_login(compute_sprint_metrics(S4, rep, det, TEAM))["alice"]
     assert (alice.planned_count, alice.planned_sp) == (3, 10.0)  # DM-7 left out
+
+
+def test_duty_shift_task_crossing_sprints_is_left_out() -> None:
+    report = _report()
+    # The shift runs Friday to Friday: carried over from S3 and not done at the end of S4.
+    report["issuesNotCompletedInCurrentSprint"].append(_entry("DM-4091", "alice", None))
+    details = {**_details(), "DM-4091": IssueDetail("DM-4091", ("dm-duty",), (3, 4))}
+    result = compute_sprint_metrics(S4, report, details, TEAM)
+    assert all(i.key != "DM-4091" for i in result.issues)  # not punted, not carried, not in scope or DoR
+    plain = compute_sprint_metrics(S4, _report(), _details(), TEAM)
+    assert _by_login(result)["alice"].not_done_count == _by_login(plain)["alice"].not_done_count

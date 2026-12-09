@@ -459,3 +459,14 @@ def test_scope_rule_label_only_after_it_was_published() -> None:
     rows = scope_changes(sprint_id=7, sprint_start=_dt("2026-11-30T05:00:00"),
                          outcomes=[_outcome("DM-9", False)], details=d, leads=(), jira_url="j")
     assert rows[0]["ok"]  # urgent, added before 05.12.2026 21:37 MSK: no label needed
+
+
+def test_duty_shift_task_is_not_a_violation() -> None:
+    from virtual_dev.application.services.sprint_metrics_extra import _dor_problems
+
+    d = {"DM-4091": IssueDetail("DM-4091", ("dm-duty",), priority="Major",
+                                sprint_added=((7, "an.volobuev", "2026-12-11T10:00:00.000+0300"),))}
+    rows = scope_changes(sprint_id=7, sprint_start=_dt("2026-11-30T05:00:00"),
+                         outcomes=[_outcome("DM-4091", False)], details=d, leads=(), jira_url="j")
+    assert all(r["ok"] for r in rows)  # Major, no dm-tl-approved: still fine for the shift task
+    assert _dor_problems(d["DM-4091"], _outcome("DM-4091", False)) == []

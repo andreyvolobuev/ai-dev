@@ -363,6 +363,8 @@ def is_zero_sp_work(labels: tuple[str, ...] | list[str]) -> bool:
 
 
 def _dor_problems(detail: IssueDetail, issue: IssueOutcome) -> list[str]:
+    if DUTY_LABEL in detail.labels:
+        return []  # the duty shift task: no epic, component or estimate by design
     problems: list[str] = []
     sp = issue.sp_initial if issue.sp_initial is not None else detail.story_points
     if not sp and detail.issuetype != "Epic" and not is_zero_sp_work(detail.labels):
