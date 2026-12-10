@@ -470,3 +470,16 @@ def test_duty_shift_task_is_not_a_violation() -> None:
                          outcomes=[_outcome("DM-4091", False)], details=d, leads=(), jira_url="j")
     assert all(r["ok"] for r in rows)  # Major, no dm-tl-approved: still fine for the shift task
     assert _dor_problems(d["DM-4091"], _outcome("DM-4091", False)) == []
+
+
+def test_review_cycle_starts_not_before_ready_and_waiting_count() -> None:
+    from virtual_dev.application.services.process_metrics import ReviewInfo, review_stats
+    # A comment while the MR was a Draft: the cycle starts at readiness, not at that comment.
+    mr = ReviewInfo(author="a", repo="r", iid=1, title="t", url="u", state="merged",
+                    created_at="2026-12-07T10:00:00+03:00", ready_at="2026-12-09T10:00:00+03:00",
+                    first_response_at="2026-12-07T12:00:00+03:00", merged_at="2026-12-10T10:00:00+03:00")
+    waiting = ReviewInfo(author="b", repo="r", iid=2, title="t", url="u2", state="opened",
+                         created_at="2026-12-01T10:00:00+03:00")
+    r = review_stats([mr, waiting], now=datetime(2026, 12, 10, 12, tzinfo=UTC))
+    assert r["cycle_p75"] == r["merge_p75"] == 1.0
+    assert r["waiting_count"] == 1

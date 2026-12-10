@@ -265,6 +265,8 @@ TILE_NAMES: list[tuple[str, str]] = [
     ("Алерт 🚧 без задачи", "Алерт 🚧 без задачи"),
     ("Обращения висят", "Висят"),
     ("Дежурный", "Дежурный"),
+    ("Мерж MR", "Мерж P75"),
+    ("MR ждут первого ответа", "Ждут ревью"),
 ]
 TILE_COLORS = {OK: "#73BF69", WATCH: "#FF9830", BAD: "#F2495C", None: "#6e6e6e"}
 
@@ -353,6 +355,7 @@ TILE_DIRS: list[Direction] = [
     "down", "down", "down", "up", "down", "down", "down",
     "down", "up", "up", "down", "down", "down", "down", "down", "down",
     "up", "down", "down", "down", (80, 100), "down", "down", "down", "down", "down",
+    "down", "down",
 ]
 
 
@@ -858,6 +861,15 @@ def sprint_kpi(rows: list[SprintMetricsRow], cur: SprintMetricsRow) -> list[dict
                     "до 1", _status(rv.get("first_response_p75"), lambda x: x <= 1, lambda x: x <= 2),
                     f"75% MR получают первый комментарий или аппрув быстрее. "
                     f"P50 {rv.get('first_response_p50')}, P90 {rv.get('first_response_p90')} раб. дн."))
+    out.append(_row("Код-ревью", "Мерж MR от готовности (P75)", rv.get("merge_p75"), "дн.",
+                    "до 4", _status(rv.get("merge_p75"), lambda x: x <= 4, lambda x: x <= 6),
+                    f"75% MR спринта смержены быстрее: от выхода из Draft до мержа, в рабочих днях. "
+                    f"P50 {rv.get('merge_p50')}, P90 {rv.get('merge_p90')} раб. дн."))
+    if rv.get("waiting_count") is not None:
+        out.append(_row("Код-ревью", "MR ждут первого ответа ревьюера дольше 1 раб. дн.", rv.get("waiting_count"),
+                        "шт", "0", _zero(rv.get("waiting_count")),
+                        "Открытые MR не в Draft без комментария или апрува ревьюера дольше рабочего дня. "
+                        "Список - в таблице «Ждут ревью» внизу"))
     out.append(_row("Код-ревью", "MR дольше 4 раб. дн. от создания до мержа", rv.get("over4_count"), "шт", "0",
                     _zero(rv.get("over4_count")), "Включая ещё открытые старше 4 дней. Список внизу"))
     out.append(_row("Код-ревью", "MR смержены меньше чем с 2 апрувами", rv.get("no_review_pct"), "%", "до 10%",
@@ -1014,7 +1026,7 @@ TREND_SERIES: list[tuple[str, str, str, str, str]] = [
     ("Ревью: нарушения", "Без ревью", "t", "no_review_pct", "%"),
     ("Ревью: нарушения", "Доля blocking", "t", "blocking_pct", "%"),
     ("Ревью: нарушения", "Автоапрувы", "t", "empty_approvals_pct", "%"),
-    ("Ревью: цикл", "Цикл ревью, P75", "t", "cycle_p75", "дн."),
+    ("Ревью: цикл", "Ответ → мерж, P75", "t", "cycle_p75", "дн."),
     ("Ревью: цикл", "Раундов, P75", "t", "rounds_p75", ""),
     ("Комментируют ревью", "Комментируют", "t", "commenters", "чел."),
     ("Ревью: нарушения", "MR > 4 дн.", "t", "over4_pct", "%"),

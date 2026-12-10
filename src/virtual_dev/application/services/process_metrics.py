@@ -389,7 +389,9 @@ def review_stats(
                 waiting.append({**row, "wait_wd": round(wait, 1)})
         if merged is not None:
             if resp is not None:
-                cycle.append(working_days_between(min(resp, merged), merged))
+                # From the later of readiness and the first response: a comment while the MR
+                # was still a Draft must not make the cycle longer than the merge time.
+                cycle.append(working_days_between(min(max(since, resp), merged), merged))
             rounds.append(float(r.rounds))
             if r.diff_lines is not None and r.diff_lines > EMPTY_APPROVAL_MIN_LINES:
                 for who in r.approvers:
@@ -438,6 +440,7 @@ def review_stats(
         "over4_count": len(over4),
         "over4_pct": _pct(len([x for x in over4 if not x.get("open")]), merged_n),
         "no_review_count": len(no_review),
+        "waiting_count": len(waiting),
         "no_review_pct": _pct(len(no_review), merged_n),
         "convention_pct": _pct(conv, comments),
         "comments": comments,
