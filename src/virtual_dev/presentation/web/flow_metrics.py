@@ -869,7 +869,7 @@ def sprint_kpi(rows: list[SprintMetricsRow], cur: SprintMetricsRow) -> list[dict
         out.append(_row("Код-ревью", "MR ждут первого ответа ревьюера дольше 1 раб. дн.", rv.get("waiting_count"),
                         "шт", "0", _zero(rv.get("waiting_count")),
                         "Открытые MR не в Draft без комментария или апрува ревьюера дольше рабочего дня. "
-                        "Список - в таблице «Ждут ревью» внизу"))
+                        "Список - в таблице «MR ждут ответа» внизу"))
     out.append(_row("Код-ревью", "MR дольше 4 раб. дн. от создания до мержа", rv.get("over4_count"), "шт", "0",
                     _zero(rv.get("over4_count")), "Включая ещё открытые старше 4 дней. Список внизу"))
     out.append(_row("Код-ревью", "MR смержены меньше чем с 2 апрувами", rv.get("no_review_pct"), "%", "до 10%",
