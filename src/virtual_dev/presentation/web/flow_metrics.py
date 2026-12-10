@@ -268,6 +268,7 @@ TILE_NAMES: list[tuple[str, str]] = [
     ("Мерж MR", "Мерж P75"),
     ("MR ждут первого ответа", "Ждут ревью"),
 ]
+MEDIAN_SPAN_FIELD = "Медиана за"
 TILE_COLORS = {OK: "#73BF69", WATCH: "#FF9830", BAD: "#F2495C", None: "#6e6e6e"}
 
 
@@ -1358,6 +1359,11 @@ def build_router(factory: async_sessionmaker[AsyncSession]) -> APIRouter:
         tiles = [t for t in median_tiles(pipe, proc, chart, base) if t["chart"] != "Задачи по алертам"]
         if not chart or chart == "Задачи по алертам":
             tiles.append(alert_tasks_tile(rows[-1] if rows else None, base))
+        # Shown in the tiles' tooltip: which sprints the median is taken over.
+        span = (f"{_short(rows[idx[0]].name)} - {_short(rows[idx[-1]].name)} ({len(idx)} закрытых)"
+                if idx else "нет закрытых спринтов")
+        for t in tiles:  # the alert tasks tile is the open ones now, not a median
+            t[MEDIAN_SPAN_FIELD] = "не медиана: открыто сейчас" if t["chart"] == "Задачи по алертам" else span
         return tiles
 
     @router.get("/api/flow/list")
