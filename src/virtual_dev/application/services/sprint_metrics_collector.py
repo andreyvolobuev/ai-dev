@@ -161,11 +161,13 @@ class SprintMetricsCollector:
         duty_channels: tuple[str, ...] = DUTY_CHANNELS,
         duty_start: date | None = None,
         requests_since: date | None = None,
+        dor_full_since: date | None = None,
         dino_token: str = "",
     ) -> None:
         # The duty process starts on this day; before it alerts are shown without a verdict.
         self._duty_start = duty_start
         self._requests_since = requests_since or date(2026, 9, 1)
+        self._dor_full_since = dor_full_since
         self._dino_token = dino_token
         self._mm = mattermost
         self._duty_channels = duty_channels
@@ -362,6 +364,7 @@ class SprintMetricsCollector:
                 own_groups=self._own_groups, jira_url=self._jira_url,
                 full_end=full_end, covered_end=covered_end,
                 hours_per_day_by_login=self._hours_by_login,
+                dor_full_since=self._dor_full_since,
             )
             unplanned = [asdict(i) for i in items]
 

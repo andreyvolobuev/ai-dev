@@ -24,6 +24,19 @@ _SPRINT_ID_RE = re.compile(r"[\[,]id=(\d+)[,\]]")
 _SPRINT_NAME_RE = re.compile(r"[\[,]name=([^,\]]*)[,\]]")
 APPROVED_LABEL = "dm-tl-approved"
 _THREAD_RE = re.compile(r"mm\.2gis\.one/", re.I)
+
+
+def dor_text_flags(description: str) -> tuple[str, ...]:
+    """Sections of the description the DoR asks for (as in Jira Structure 925, column DoR)."""
+    d = description.lower()
+    out = []
+    if "dod" in d or "как поймём, что готово" in d:
+        out.append("dod")
+    if "что сломалось" in d:
+        out.append("broken")
+    if "h3. источник" in d and "h3. данные" in d:
+        out.append("source_data")
+    return tuple(out)
 _TIMEOUT = 60
 _IN_PROGRESS = "In Progress"
 _RETURN_FROM = {"In Review", "Testing"}
@@ -36,8 +49,10 @@ class JiraSprintReportClient:
         url: str,
         token: str = "",
         session: requests.Session | None = None,
+        customer_field: str = "customfield_32545",
     ) -> None:
         self._base = url.rstrip("/")
+        self._customer_field = customer_field
         if session is None:
             if not token:
                 raise ValueError("Jira token must be provided")
@@ -102,7 +117,7 @@ class JiraSprintReportClient:
             "fields": ",".join([
                 "labels", "summary", "status", "project", "assignee", "priority",
                 "issuetype", "components", "resolutiondate", "worklog",
-                "description", "created", "creator",
+                "description", "created", "creator", "duedate", self._customer_field,
                 f["sprint"], f["epic"], f["sp"],
             ]),
             "expand": "changelog",
@@ -265,6 +280,9 @@ class JiraSprintReportClient:
             approved_at=approved_at,
             last_activity=last_activity,
             has_thread_link=bool(_THREAD_RE.search(str(f.get("description") or ""))),
+            customer=str(f.get(self._customer_field) or "").strip(),
+            has_due=bool(f.get("duedate")),
+            dor_text=dor_text_flags(str(f.get("description") or "")),
             status_changes=tuple(status_changes),
             sp_set_at=sp_set_at or _parse_jira_datetime(f.get("created")),
         )

@@ -519,7 +519,8 @@ def _build_sprint_metrics_collector(
         )
     _set_duty_hours(settings.sprint_metrics_duty_work_hours)
     return SprintMetricsCollector(
-        client=JiraSprintReportClient(url=settings.jira_url, token=settings.jira_token),
+        client=JiraSprintReportClient(url=settings.jira_url, token=settings.jira_token,
+                                      customer_field=settings.sprint_metrics_customer_field),
         session_factory=session_factory,
         board_id=settings.sprint_metrics_board_id,
         name_regex=settings.sprint_metrics_name_regex,
@@ -534,6 +535,7 @@ def _build_sprint_metrics_collector(
         mattermost=mattermost,
         duty_start=_date_or_none(settings.sprint_metrics_duty_start),
         requests_since=_date_or_none(settings.sprint_metrics_requests_since),
+        dor_full_since=_date_or_none(settings.sprint_metrics_dor_full_since),
         dino_token=settings.sprint_metrics_dino_token,
     )
 

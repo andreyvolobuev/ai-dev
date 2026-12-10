@@ -117,6 +117,10 @@ class IssueDetail:
     status_changes: tuple[tuple[str, str, str], ...] = ()
     # When the Story Points were last set (creation if never changed).
     sp_set_at: datetime | None = None
+    # DoR: the «Заказчик» field, a Due Date, sections of the description (dod / broken / source_data).
+    customer: str = ""
+    has_due: bool = False
+    dor_text: tuple[str, ...] = ()
 
 
 @dataclass

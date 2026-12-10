@@ -851,7 +851,9 @@ def sprint_kpi(rows: list[SprintMetricsRow], cur: SprintMetricsRow) -> list[dict
     # -- grooming ---------------------------------------------------------
     out.append(_row("Планирование", "Задачи спринта не по DoR", t.get("dor_violations"), "шт", "0",
                     _status(t.get("dor_violations"), lambda x: x == 0, lambda x: x <= 5),
-                    "Больше 6 SP, нет ровно одного dmp-*, у задач DM нет эпика или компонента. Список внизу"))
+                    ("Как колонка DoR структуры 925: ровно один dmp-*, оценка до 6 SP, DoD в описании, у ошибки «Что сломалось», "
+                     "у dm-data «Источник» и «Данные», у dmp-sup срок (кроме dm-alert); у DM ещё эпик, компонент и заказчик. "
+                     "Полный DoR - со спринтов от 14.12.2026, раньше только оценка, dmp-*, эпик и компонент. Список внизу")))
     if "external" in proc:
         v = len(proc.get("external") or [])
         out.append(_row("Груминг", "Внешние тикеты без задачи в DM", v, "шт", "0", _zero(v),

@@ -351,3 +351,24 @@ def test_challenge_backlog_burns_down() -> None:
     assert none is not None and none["open"] is None and challenge_row(none)["norm_note"] == "нет метки plan-26q4"
     b = balance_row({"bus_pct": 18.0, "sup_pct": 33.9, "tech_pct": 45.1})
     assert b["value"] == "18 / 34 / 45" and b["status"] == 2
+
+
+def test_full_dor_as_in_structure_925() -> None:
+    from virtual_dev.adapters.task_tracker.jira_sprint_reports import dor_text_flags
+    from virtual_dev.application.services.sprint_metrics_extra import _dor_problems
+
+    base = dict(project="DM", epic="DM-9", components=("Rainbow",), customer="@g.golovin")
+    ok = IssueDetail(key="DM-1", labels=("dmp-bus",), dor_text=dor_text_flags("h3. DoD\n..."), **base)
+    assert _dor_problems(ok, _o("DM-1", sp=2), full=True) == []
+    bare = IssueDetail(key="DM-2", labels=("dmp-sup", "dm-data"), issuetype="Ошибка",
+                       project="DM", epic="DM-9", components=("Rainbow",), customer="-")
+    assert _dor_problems(bare, _o("DM-2", sp=2), full=True) == [
+        "нет заказчика", "нет DoD", "нет раздела «Что сломалось»",
+        "нет разделов «Источник» и «Данные»", "нет срока (Due Date)"]
+    assert _dor_problems(bare, _o("DM-2", sp=2)) == []  # the short DoR before the full one starts
+    alert = IssueDetail(key="DM-3", labels=("dmp-sup", "dm-alert"), dor_text=("dod",), **base)
+    assert _dor_problems(alert, _o("DM-3", sp=1), full=True) == []
+    # BOTS: no customer, epic or component - only what does not depend on the project.
+    bots = IssueDetail(key="BOTS-1", labels=("dmp-bus",), project="BOTS",
+                       dor_text=dor_text_flags("Как поймём, что готово: ..."))
+    assert _dor_problems(bots, _o("BOTS-1", sp=2), full=True) == []

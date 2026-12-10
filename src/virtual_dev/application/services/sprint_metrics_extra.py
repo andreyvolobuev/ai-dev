@@ -134,6 +134,7 @@ def enrich(
     hours_per_sp: float = 6.0,
     full_end: date | None = None,
     covered_end: date | None = None,
+    dor_full_since: date | None = None,
 ) -> list[UnplannedItem]:
     """``window`` is what already happened (worklogs, MRs); ``full_end`` is the
     sprint's last day (capacity); ``covered_end`` is the last day whose hours
@@ -277,7 +278,7 @@ def enrich(
                 detail=f"приоритет {detail.priority or '-'}, {issue.kind}",
             ))
 
-        reasons = _dor_problems(detail, issue)
+        reasons = _dor_problems(detail, issue, full=dor_full_since is not None and start >= dor_full_since)
         if issue.planned and "нет оценки" in reasons:
             for dev in both(login):
                 dev.planned_unestimated += 1
@@ -362,7 +363,9 @@ def is_zero_sp_work(labels: tuple[str, ...] | list[str]) -> bool:
     return any(lb in labels for lb in ZERO_SP_LABELS)
 
 
-def _dor_problems(detail: IssueDetail, issue: IssueOutcome) -> list[str]:
+def _dor_problems(detail: IssueDetail, issue: IssueOutcome, *, full: bool = False) -> list[str]:
+    """DoR of a sprint issue. ``full``: the whole DoR of Jira Structure 925 (column DoR),
+    from the sprint set by ``sprint_metrics_dor_full_since``; before - the short one."""
     if DUTY_LABEL in detail.labels:
         return []  # the duty shift task: no epic, component or estimate by design
     problems: list[str] = []
@@ -378,4 +381,16 @@ def _dor_problems(detail: IssueDetail, issue: IssueOutcome) -> list[str]:
         problems.append("нет эпика")
     if not detail.components and detail.project == "DM":
         problems.append("нет компонента")
+    if not full or detail.issuetype == "Epic":
+        return problems
+    if detail.project == "DM" and detail.customer in ("", "-"):
+        problems.append("нет заказчика")
+    if "dod" not in detail.dor_text:
+        problems.append("нет DoD")
+    if detail.issuetype == "Ошибка" and "broken" not in detail.dor_text:
+        problems.append("нет раздела «Что сломалось»")
+    if "dm-data" in detail.labels and "source_data" not in detail.dor_text:
+        problems.append("нет разделов «Источник» и «Данные»")
+    if "dmp-sup" in detail.labels and not detail.has_due and "dm-alert" not in detail.labels:
+        problems.append("нет срока (Due Date)")
     return problems
