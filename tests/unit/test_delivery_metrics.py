@@ -331,23 +331,23 @@ def test_challenge_backlog_burns_down() -> None:
     from virtual_dev.application.services.delivery_metrics import challenge_backlog, quarter_label
     from virtual_dev.presentation.web.flow_metrics import balance_row, challenge_row
 
-    assert quarter_label("26 Q4 S5 (30.11 - 13.12)") == "26q4" and quarter_label("Challenge tasks") is None
+    assert quarter_label("26 Q4 S5 (30.11 - 13.12)") == "plan-26q4" and quarter_label("Challenge tasks") is None
     sprints = [{"name": "26 Q4 S1", "activatedDate": "2026-10-05T11:50:00.000+03:00"},
                {"name": "26 Q3 S7", "activatedDate": "2026-09-21T11:50:00.000+03:00"}]
 
-    def issue(created: str, resolved: str | None = None, labels: tuple = ("dmp-bus", "26q4")) -> dict:
+    def issue(created: str, resolved: str | None = None, labels: tuple = ("dmp-bus", "plan-26q4")) -> dict:
         return {"fields": {"labels": list(labels), "created": created, "resolutiondate": resolved}}
 
     raw = [issue("2026-09-30T10:00:00.000+03:00") for _ in range(8)]
     raw += [issue("2026-09-30T10:00:00.000+03:00", "2026-10-20T10:00:00.000+03:00") for _ in range(2)]
     raw += [issue("2026-11-01T10:00:00.000+03:00")]  # added mid-quarter
-    raw += [issue("2026-09-30T10:00:00.000+03:00", labels=("dmp-tech", "26q4"))]
+    raw += [issue("2026-09-30T10:00:00.000+03:00", labels=("dmp-tech", "plan-26q4"))]
     at = datetime(2026, 11, 16, tzinfo=UTC)
     ch = challenge_backlog(raw, sprint={"name": "26 Q4 S4"}, sprints=sprints, at=at)
     assert ch is not None and ch["start"] == 10 and ch["open"] == 9 and ch["added"] == 1
     assert 4 < ch["expected"] < 6  # about half the quarter is left
     assert challenge_row(ch)["status"] == 2  # 9 open, line says about 5
     none = challenge_backlog([], sprint={"name": "26 Q4 S4"}, sprints=sprints, at=at)
-    assert none is not None and none["open"] is None and challenge_row(none)["norm_note"] == "нет метки 26q4"
+    assert none is not None and none["open"] is None and challenge_row(none)["norm_note"] == "нет метки plan-26q4"
     b = balance_row({"bus_pct": 18.0, "sup_pct": 33.9, "tech_pct": 45.1})
     assert b["value"] == "18 / 34 / 45" and b["status"] == 2

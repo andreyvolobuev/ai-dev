@@ -312,20 +312,26 @@ def backlog_depth(ready: dict[str, IssueDetail], velocities: list[float],
 _QUARTER_RE = re.compile(r"(\d\d)\s*Q([1-4])", re.IGNORECASE)
 
 
+CHALLENGE_LABEL_PREFIX = "plan-"
+_LABEL_RE = re.compile(r"(\d{2})q(\d)$")
+
+
 def quarter_label(sprint_name: str) -> str | None:
-    """«26 Q4 S5 (30.11 - 13.12)» -> «26q4», the label of the challenge's business issues."""
+    """«26 Q4 S5 (30.11 - 13.12)» -> «plan-26q4», the label of the challenge's issues."""
     m = _QUARTER_RE.search(sprint_name or "")
-    return f"{m.group(1)}q{m.group(2)}" if m else None
+    return f"{CHALLENGE_LABEL_PREFIX}{m.group(1)}q{m.group(2)}" if m else None
 
 
 def _quarter_end(label: str) -> datetime:
-    year, q = 2000 + int(label[:2]), int(label[3])
+    m = _LABEL_RE.search(label)
+    assert m is not None, label
+    year, q = 2000 + int(m.group(1)), int(m.group(2))
     return datetime(year + (q == 4), 1 if q == 4 else 3 * q + 1, 1, tzinfo=MSK)
 
 
 def challenge_backlog(raw: list[dict[str, Any]], *, sprint: dict[str, Any],
                       sprints: list[dict[str, Any]], at: datetime) -> dict[str, Any] | None:
-    """Business issues of the quarter's challenge (labels dmp-bus and «26q4») burning down.
+    """Business issues of the quarter's challenge (labels dmp-bus and «plan-26q4») burning down.
 
     The quarter starts when its first sprint is started (after the planning); by the
     quarter's end nothing should be left. Expected at ``at`` = issues at the start x
