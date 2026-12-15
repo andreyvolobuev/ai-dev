@@ -32,6 +32,8 @@ from virtual_dev.application.services.delivery_metrics import (
     BUGS_JQL,
     DEBT_JQL,
     alert_tasks,
+    mr_hygiene,
+    MR_KEY_RE,
     backlog_depth,
     bugs,
     burndown_evenness,
@@ -162,12 +164,14 @@ class SprintMetricsCollector:
         duty_start: date | None = None,
         requests_since: date | None = None,
         dor_full_since: date | None = None,
+        mr_stale_days: int = 30,
         dino_token: str = "",
     ) -> None:
         # The duty process starts on this day; before it alerts are shown without a verdict.
         self._duty_start = duty_start
         self._requests_since = requests_since or date(2026, 9, 1)
         self._dor_full_since = dor_full_since
+        self._mr_stale_days = mr_stale_days
         self._dino_token = dino_token
         self._mm = mattermost
         self._duty_channels = duty_channels
@@ -468,6 +472,9 @@ class SprintMetricsCollector:
             logger.exception("sprint metrics: backlog depth failed")
         if self._chat.get("krus") is not None:
             out["krus_open"] = self._chat["krus"]
+        hygiene = await self._mr_hygiene(now)
+        if hygiene is not None:
+            out["mr_hygiene"] = hygiene
         out["stale"] = stale_issues(details, now, self._jira_url)
         checks = {
             "reserve": self._reserve,
@@ -540,6 +547,24 @@ class SprintMetricsCollector:
             return None
         return alert_tasks(self._alert_raw, start=start, end=end, now=now, jira_url=self._jira_url,
                            in_sprint=self._alert_in_sprint)
+
+    async def _mr_hygiene(self, now: datetime) -> list[dict[str, Any]] | None:
+        """Abandoned open MRs in the team's groups (duty checks them, see the duty playbook)."""
+        opener = getattr(self._gitlab, "open_in_groups", None)
+        if opener is None or not self._own_groups:
+            return None
+        try:
+            mrs = await asyncio.to_thread(opener, self._own_groups)
+            keys = sorted({k.upper() for m in mrs for k in MR_KEY_RE.findall(f"{m.title} {m.source_branch}")})
+            closed: dict[str, bool] = {}
+            for i in range(0, len(keys), 100):
+                raw = await asyncio.to_thread(
+                    self._client.raw_search, f"key in ({', '.join(keys[i:i + 100])})", ["resolution"])
+                closed.update({str(x.get("key")): bool((x.get("fields") or {}).get("resolution")) for x in raw})
+        except Exception:
+            logger.exception("sprint metrics: MR hygiene failed")
+            return None
+        return mr_hygiene(mrs, closed, now=now, stale_days=self._mr_stale_days)
 
     async def _requests_queue(self, taken_seen: dict[str, str]) -> dict[str, Any] | None:
         """Open requests now: core-dino cards and requests without a card (running sprint only)."""

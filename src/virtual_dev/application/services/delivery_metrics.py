@@ -530,3 +530,35 @@ def flow_times(
         "wip_per_person": round(sum(wip.values()) / len(people), 1) if people else None,
         "open_age_median": round(statistics.median(ages), 1) if ages else None,
     }
+
+
+MR_KEY_RE = re.compile(r"\b((?:DM|BOTS)-\d+)\b", re.IGNORECASE)
+
+
+def mr_hygiene(mrs: list[Any], closed: dict[str, bool], *, now: datetime, stale_days: int) -> list[dict[str, Any]]:
+    """Open MRs the person on duty asks their authors to close or finish: older than
+    ``stale_days`` or opened for tasks that are all closed. ``closed``: key -> resolved."""
+    out = []
+    for m in mrs:
+        created = _parse(m.created_at)
+        if created is None:
+            continue
+        age = (now - created).total_seconds() / 86400
+        keys = sorted({k.upper() for k in MR_KEY_RE.findall(f"{m.title} {m.source_branch}")})
+        known = [k for k in keys if k in closed]
+        tasks_closed = bool(known) and all(closed[k] for k in known)
+        if age <= stale_days and not tasks_closed:
+            continue
+        upd = _parse(m.updated_at)
+        why = []
+        if tasks_closed:
+            why.append("задача закрыта")
+        if age > stale_days:
+            why.append(f"старше {stale_days} дн.")
+        out.append({
+            "author": m.author, "repo": m.repo, "title": m.title, "url": m.url,
+            "tasks": ", ".join(keys), "age_days": round(age), "draft": "да" if m.draft else "нет",
+            "idle_days": round((now - upd).total_seconds() / 86400) if upd else None,
+            "why": ", ".join(why),
+        })
+    return sorted(out, key=lambda r: -r["age_days"])

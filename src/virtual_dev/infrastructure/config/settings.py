@@ -222,5 +222,7 @@ class Settings(BaseSettings):
     sprint_metrics_dor_full_since: str = "2026-12-14"
     # Jira field «Заказчик» (text) that the DoR asks for in DM issues.
     sprint_metrics_customer_field: str = "customfield_32545"
+    # Open MRs older than this (days) go to the duty's «Брошенные MR» list.
+    sprint_metrics_mr_stale_days: int = 30
     # A user token to read the core-dino group dm-duty if the app refuses the bot (optional).
     sprint_metrics_dino_token: str = ""

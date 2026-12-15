@@ -372,3 +372,21 @@ def test_full_dor_as_in_structure_925() -> None:
     bots = IssueDetail(key="BOTS-1", labels=("dmp-bus",), project="BOTS",
                        dor_text=dor_text_flags("Как поймём, что готово: ..."))
     assert _dor_problems(bots, _o("BOTS-1", sp=2), full=True) == []
+
+
+def test_mr_hygiene_old_or_closed_task() -> None:
+    from virtual_dev.application.services.delivery_metrics import mr_hygiene
+    from virtual_dev.application.services.sprint_metrics import MergeRequestInfo
+
+    now = datetime(2026, 12, 15, 12, tzinfo=MSK)
+
+    def mr(iid: int, title: str, days: int, branch: str = "") -> MergeRequestInfo:
+        at = (now - timedelta(days=days)).isoformat()
+        return MergeRequestInfo(author="a", repo="sd-data-mining/x", iid=iid, title=title, source_branch=branch,
+                                description="", created_at=at, state="opened", url=f"u{iid}", updated_at=at)
+
+    mrs = [mr(1, "[DM-1] fresh", 3), mr(2, "[DM-2] done task", 3), mr(3, "old no task", 40),
+           mr(4, "fresh", 2, branch="dm-4-x")]
+    rows = mr_hygiene(mrs, {"DM-1": False, "DM-2": True, "DM-4": False}, now=now, stale_days=30)
+    assert [r["url"] for r in rows] == ["u3", "u2"]
+    assert rows[0]["why"] == "старше 30 дн." and rows[1]["why"] == "задача закрыта"

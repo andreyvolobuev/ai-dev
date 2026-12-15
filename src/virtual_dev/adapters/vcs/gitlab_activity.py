@@ -53,13 +53,25 @@ class GitlabActivityClient:
                     seen[m.url] = m
         return list(seen.values())
 
-    def _list(self, params: dict[str, Any]) -> list[MergeRequestInfo]:
+    def open_in_groups(self, groups: tuple[str, ...] | list[str]) -> list[MergeRequestInfo]:
+        """Every open MR in the team's GitLab groups (subgroups too), whoever opened it:
+        people who left the team leave MRs behind as well."""
+        from urllib.parse import quote
+
+        out: list[MergeRequestInfo] = []
+        for g in groups:
+            out.extend(self._list({"state": "opened", "include_subgroups": "true"},
+                                  path=f"/api/v4/groups/{quote(g, safe='')}/merge_requests"))
+        return out
+
+    def _list(self, params: dict[str, Any], path: str = "/api/v4/merge_requests") -> list[MergeRequestInfo]:
         out: list[MergeRequestInfo] = []
         page = 1
+        extra = {"scope": "all"} if path == "/api/v4/merge_requests" else {}
         while True:
             resp = self._session.get(
-                f"{self._base}/api/v4/merge_requests",
-                params={"scope": "all", "per_page": 100, "page": page, **params},
+                f"{self._base}{path}",
+                params={**extra, "per_page": 100, "page": page, **params},
                 timeout=_TIMEOUT,
             )
             resp.raise_for_status()
@@ -79,6 +91,7 @@ class GitlabActivityClient:
                     merged_at=str(m.get("merged_at") or ""),
                     project_id=int(m.get("project_id") or 0),
                     draft=bool(m.get("draft") or m.get("work_in_progress")),
+                    updated_at=str(m.get("updated_at") or ""),
                 ))
             if len(items) < 100:
                 return out

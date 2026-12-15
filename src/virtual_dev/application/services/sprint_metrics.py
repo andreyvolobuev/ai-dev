@@ -69,6 +69,7 @@ class MergeRequestInfo:
     merged_at: str = ""  # ISO, empty if not merged
     project_id: int = 0
     draft: bool = False  # Draft/WIP right now: not ready, nobody owes it a review
+    updated_at: str = ""  # ISO, last activity
 
 
 @dataclass(frozen=True)

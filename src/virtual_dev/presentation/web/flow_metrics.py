@@ -267,6 +267,7 @@ TILE_NAMES: list[tuple[str, str]] = [
     ("Дежурный", "Дежурный"),
     ("Мерж MR", "Мерж P75"),
     ("MR ждут первого ответа", "Ждут ревью"),
+    ("Брошенные MR", "Брошенные MR"),
 ]
 MEDIAN_SPAN_FIELD = "Медиана за"
 TILE_COLORS = {OK: "#73BF69", WATCH: "#FF9830", BAD: "#F2495C", None: "#6e6e6e"}
@@ -356,7 +357,7 @@ TILE_DIRS: list[Direction] = [
     "down", "down", "down", "up", "down", "down", "down",
     "down", "up", "up", "down", "down", "down", "down", "down", "down",
     "up", "down", "down", "down", (80, 100), "down", "down", "down", "down", "down",
-    "down", "down",
+    "down", "down", "down",
 ]
 
 
@@ -971,6 +972,11 @@ def sprint_kpi(rows: list[SprintMetricsRow], cur: SprintMetricsRow) -> list[dict
                             duty(_zero(al.get("construction_no_task"))),
                             "Алерты с 🚧 без ✅, в треде которых нет задачи DM или BOTS или все задачи "
                             "уже закрыты. Список внизу"))
+        if proc.get("mr_hygiene") is not None:
+            n_mr = len(proc.get("mr_hygiene") or [])
+            out.append(_row("Дежурство", "Брошенные MR", n_mr, "шт", "0", duty(_zero(n_mr)),
+                            "Открытые MR в группах команды старше месяца или по закрытым задачам. "
+                            "Дежурный раз в неделю пишет авторам: закрыть или довести. Список внизу"))
         out.append(_row("Дежурство", "Алертов в неделю", al.get("per_week"), "шт", usual_norm("alerts_per_week"),
                         duty(not_above_usual(al.get("per_week"), "alerts_per_week")),
                         f"Шум в каналах дежурного. Обычно {usual('alerts_per_week')}. По каналам: "
@@ -1411,6 +1417,7 @@ def build_router(factory: async_sessionmaker[AsyncSession]) -> APIRouter:
             "requests_open": (proc.get("requests_queue") or {}).get("list") or [],
             "construction_no_task": (proc.get("alerts") or {}).get("construction_no_task_list") or [],
             "retro_open": (proc.get("retro") or {}).get("open_list") or [],
+            "mr_hygiene": proc.get("mr_hygiene") or [],
         }
         if kind not in sources:
             raise HTTPException(status_code=400, detail=f"kind: {', '.join(sources)}")

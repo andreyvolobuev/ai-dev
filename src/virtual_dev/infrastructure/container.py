@@ -536,6 +536,7 @@ def _build_sprint_metrics_collector(
         duty_start=_date_or_none(settings.sprint_metrics_duty_start),
         requests_since=_date_or_none(settings.sprint_metrics_requests_since),
         dor_full_since=_date_or_none(settings.sprint_metrics_dor_full_since),
+        mr_stale_days=settings.sprint_metrics_mr_stale_days,
         dino_token=settings.sprint_metrics_dino_token,
     )
 
