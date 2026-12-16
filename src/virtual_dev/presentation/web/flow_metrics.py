@@ -35,6 +35,7 @@ from virtual_dev.infrastructure.db.models import SprintMetricsRow
 HOURS_PER_SP = 6.0
 HISTORY = 6  # closed sprints that make a "usual" value
 PERCENTILE_MIN_N = 5  # fewer items: a percentile tile is grey
+VISIBLE_OK_PCT = 80  # «Время в задачах» norm: below it, hours-based metrics are not trusted
 
 
 def next_sprint_sp(closed: list[list[dict[str, Any]]], nxt: dict[str, Any] | None) -> dict[str, float]:
@@ -820,11 +821,16 @@ def sprint_kpi(rows: list[SprintMetricsRow], cur: SprintMetricsRow) -> list[dict
         if not in_norm:  # stable at a wrong level is not good: no colour
             row["norm_note"] = "выполнение вне нормы"
         out.append(row)
-    load = None if p["load_pct"] is None else round(p["load_pct"] / 100, 2)
+    # The plan has to leave room for the usual amount of work that comes in mid-sprint.
+    added = _median([v for v in (_num(_team(r).get("added_sp")) for r in closed[-HISTORY:]) if v is not None])
+    planned, typical = _num(p["planned_sp"]), _num(p["typical_sp"])
+    load = (round((planned + (added or 0)) / typical, 2)
+            if planned is not None and typical else None)
     out.append(_row("Планирование", "Взято SP к обычно закрываемым", load, "×", "до ×1.1",
                     _status(load, lambda x: x <= 1.1, lambda x: x <= 1.3),
-                    f"В плане {p['planned_sp']} SP, обычно закрываем {p['typical_sp']} SP (медиана 6 спринтов). "
-                    "Больше 100% = взяли больше, чем успеваем"))
+                    f"(План {p['planned_sp']} SP + обычные влёты {added if added is not None else 0:g} SP) / "
+                    f"обычно закрываем {p['typical_sp']} SP (медианы 6 спринтов). "
+                    "Больше ×1 = взяли больше, чем успеваем вместе с влётами"))
     gt = t
     running = cur.state == "active"
     if gt.get("goal_count"):
@@ -878,11 +884,17 @@ def sprint_kpi(rows: list[SprintMetricsRow], cur: SprintMetricsRow) -> list[dict
         out.append(row)
     est = proc.get("estimate") or {}
     if est.get("closed"):
-        out.append(_row("Груминг", "Задачи, оценённые точно", est.get("accurate_pct"), "%", "от 70%",
-                        _status(est.get("accurate_pct"), lambda x: x >= 70, lambda x: x >= 50),
+        # Fact = hours logged / 6: with time not fully logged the estimate looks too big.
+        logged_ok = _num(p["visible_pct"]) is not None and p["visible_pct"] >= VISIBLE_OK_PCT
+        row = _row("Груминг", "Задачи, оценённые точно", est.get("accurate_pct"), "%", "от 70%",
+                        _status(est.get("accurate_pct"), lambda x: x >= 70, lambda x: x >= 50) if logged_ok else None,
                         f"Закрытые задачи, где факт (часы / 6) в пределах x1.5 от SP: {est.get('accurate')} из "
                         f"{est.get('closed')}. Медиана факт/оценка x{est.get('ratio_median')}. Без списанных часов "
-                        f"(не считаются): {est.get('no_hours')}. Список внизу"))
+                        f"(не считаются): {est.get('no_hours')}. Пока «Время в задачах» ниже 80%, плитка серая: "
+                        "часы списаны не полностью, и факт занижен. Список внизу")
+        if not logged_ok:
+            row["norm_note"] = "время списано не полностью"
+        out.append(row)
     pk = proc.get("poker") or {}
     if pk.get("rounds"):
         out.append(_row("Груминг", "Оценки с большим разбросом", pk.get("big_spread"), "шт", "0",
@@ -944,13 +956,14 @@ def sprint_kpi(rows: list[SprintMetricsRow], cur: SprintMetricsRow) -> list[dict
     out.append(_row("Код-ревью", "Комментируют ревью", rv.get("commenters"), "чел.", "от 4",
                     _status(rv.get("commenters"), lambda x: x >= 4, lambda x: x >= 3),
                     "Сколько людей написали 3 и больше комментариев в чужих MR за спринт (AI-бот не считается)"))
-    out.append(_row("Код-ревью", "Доля blocking в комментариях", rv.get("blocking_pct"), "%", "до 50%",
-                    _status(rv.get("blocking_pct"), lambda x: x <= 50, lambda x: x <= 70),
+    # Style of comments, not a fault: no colour, or it teaches not to use blocking where needed.
+    out.append(_row("Код-ревью", "Доля blocking в комментариях", rv.get("blocking_pct"), "%", "без нормы", None,
                     "Blocking держит MR до решения автора комментария; по конвенции его ставят, только когда "
                     "без правки мержить нельзя. Комментарии с 16.11.2026"))
-    out.append(_row("Код-ревью", "Автоапрувы", rv.get("empty_approvals_pct"), "%", "до 20%",
-                    _status(rv.get("empty_approvals_pct"), lambda x: x <= 20, lambda x: x <= 35),
-                    "Апрув без единого комментария апрувера в MR больше 50 изменённых строк"))
+    # A signal, not a goal: with a norm it teaches to write empty «LGTM» comments.
+    out.append(_row("Код-ревью", "Автоапрувы", rv.get("empty_approvals_pct"), "%", "без нормы", None,
+                    "Апрув без единого комментария апрувера в MR больше 50 изменённых строк. Сигнал без "
+                    "нормы: внимательное ревью без замечаний выглядит так же"))
     out.append(_row("Код-ревью", "Комментарии ревью не по конвенции", _nonconv(rv), "%", "до 20%",
                     _status(_nonconv(rv), lambda x: x <= 20, lambda x: x <= 50),
                     f"Без префикса nit / issue / question / suggestion / praise. "
@@ -1219,8 +1232,6 @@ MEDIAN_RULES: dict[str, tuple[str, Rule | None]] = {
     "first_response_p75": ("до 1", _range(lambda x: x <= 1, lambda x: x <= 2)),
     "merge_p75": ("до 4", _range(lambda x: x <= 4, lambda x: x <= 6)),
     "no_review_pct": ("до 10%", _range(lambda x: x <= 10, lambda x: x <= 20)),
-    "blocking_pct": ("до 50%", _range(lambda x: x <= 50, lambda x: x <= 70)),
-    "empty_approvals_pct": ("до 20%", _range(lambda x: x <= 20, lambda x: x <= 35)),
     "cycle_p75": ("до 2", _range(lambda x: x <= 2, lambda x: x <= 4)),
     "rounds_p75": ("до 2", _range(lambda x: x <= 2, lambda x: x <= 3)),
     "commenters": ("от 4", _range(lambda x: x >= 4, lambda x: x >= 3)),
