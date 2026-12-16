@@ -224,6 +224,16 @@ def balance_row(t: dict[str, Any]) -> dict[str, Any]:
     return row
 
 
+def balance_bars(t: dict[str, Any]) -> list[dict[str, Any]]:
+    """«Баланс» as two 100% bars, fact and the 50/30/20 norm, segments in one order."""
+    shares = {k: _num(t.get(f"{k}_pct")) for k, _n in BALANCE_NORM}
+    if any(v is None for v in shares.values()):
+        return []
+    other = round(max(0.0, 100 - sum(v or 0 for v in shares.values())), 1)
+    return [{"row": "Факт", **{k: v for k, v in shares.items()}, "other": other},
+            {"row": "Норма", **{k: float(n) for k, n in BALANCE_NORM}, "other": 0.0}]
+
+
 def challenge_row(ch: dict[str, Any]) -> dict[str, Any]:
     """Business issues of the quarter's challenge left open, against the burn-down line."""
     label, start, now, exp = ch.get("label"), ch.get("start") or 0, ch.get("open"), ch.get("expected")
@@ -1606,6 +1616,13 @@ def build_router(factory: async_sessionmaker[AsyncSession], cache_seconds: float
         rows = await rows_sorted()
         cur = pick(rows, sprint)
         return burndown(rows, cur) if cur is not None else []
+
+    @router.get("/api/flow/balance")
+    @cached
+    async def balance_api(sprint: str = "current") -> list[dict[str, Any]]:
+        rows = await rows_sorted()
+        cur = pick(rows, sprint)
+        return balance_bars(_team(cur)) if cur is not None else []
 
     @router.get("/api/flow/updated")
     @cached

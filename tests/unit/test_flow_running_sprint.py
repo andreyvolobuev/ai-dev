@@ -42,3 +42,12 @@ def test_burndown_closed_plan_and_usual() -> None:
     out = burndown([old, cur], cur)
     assert out == [{"day": "07.12", "closed": 2.0, "plan": 20.0, "usual": 10.0},
                    {"day": "08.12", "closed": 6.0, "plan": 23.0, "usual": 20.0}]
+
+
+def test_balance_bars_fact_and_norm() -> None:
+    from virtual_dev.presentation.web.flow_metrics import balance_bars
+
+    out = balance_bars({"bus_pct": 21, "sup_pct": 20, "tech_pct": 48})
+    assert out[0] == {"row": "Факт", "bus": 21, "sup": 20, "tech": 48, "other": 11.0}
+    assert out[1] == {"row": "Норма", "bus": 50.0, "sup": 30.0, "tech": 20.0, "other": 0.0}
+    assert balance_bars({"bus_pct": None}) == []
