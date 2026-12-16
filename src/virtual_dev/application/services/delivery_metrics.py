@@ -468,6 +468,47 @@ def debt_backlog(raw: list[dict[str, Any]], at: datetime, since: datetime | None
     return out
 
 
+# ------------------------------------------------------------ intake (N5)
+def intake(
+    no_sprint_raw: list[dict[str, Any]], cave_raw: list[dict[str, Any]], details: dict[str, IssueDetail],
+    debt_raw: list[dict[str, Any]], *, start: datetime, at: datetime, jira_url: str,
+) -> dict[str, Any]:
+    """The way into the process: every task is filed by the template into the cave.
+
+    ``no_sprint``: open DM tasks without a sprint - filed around the template (list).
+    ``cave_open`` / ``cave_age_p85``: the cave queue now and how old it is (days).
+    ``estimate_lag_p85``: days from creation to the estimate, tasks estimated in the sprint.
+    ``sup_lead_p85``: days from creation to close of dmp-sup closed in the sprint.
+    """
+    no_sprint = []
+    for issue in no_sprint_raw:
+        f = issue.get("fields") or {}
+        no_sprint.append({"key": issue.get("key"), "title": f.get("summary") or "",
+                          "reporter": (f.get("reporter") or {}).get("name") or "",
+                          "created": (f.get("created") or "")[:10],
+                          "url": f"{jira_url}/browse/{issue.get('key')}"})
+    cave_ages = [(at - c).total_seconds() / 86400 for c in
+                 (_parse((i.get("fields") or {}).get("created")) for i in cave_raw) if c is not None]
+    lag = [(d.sp_set_at - d.created).total_seconds() / 86400 for d in details.values()
+           if d.sp_set_at is not None and d.created is not None and start <= d.sp_set_at < at]
+    lead = []
+    for issue in debt_raw:
+        f = issue.get("fields") or {}
+        if SUP_LABEL not in (f.get("labels") or []):
+            continue
+        c, r = _parse(f.get("created")), _parse(f.get("resolutiondate"))
+        if c is not None and r is not None and start <= r < at:
+            lead.append((r - c).total_seconds() / 86400)
+    return {
+        "no_sprint": len(no_sprint),
+        "no_sprint_list": sorted(no_sprint, key=lambda x: x["created"], reverse=True),
+        "cave_open": len(cave_ages),
+        "cave_age_p85": _p85(cave_ages),
+        "estimate_lag_p85": _p85(lag),
+        "sup_lead_p85": _p85(lead),
+    }
+
+
 # ------------------------------------------------------------ estimate accuracy
 ESTIMATE_TOLERANCE = 1.5  # fact within x1.5 of the estimate either way is "accurate"
 SMALL_SP = 1.0  # up to 1 SP a ratio is too harsh: a miss under SMALL_GAP_H hours is accurate
@@ -517,6 +558,9 @@ def estimate_accuracy(
 FLOW_GROUPS = ("In Progress", "Review", "Test")
 WAIT_GROUP = "Ожидание"
 CYCLE_SMALL_SP = 2.0  # cycle time is split into small (up to 2 SP) and big issues
+# 0 SP work that lives as long as the issue it serves (QA of a dev task, analytics, a duty
+# shift): it would make «small issues» look slow, so it is not in the cycle time.
+CYCLE_SKIP_LABELS = ("dm-qa", "analytics", "dm-duty")
 
 
 def _quantile_or_none(values: list[float], q: float) -> float | None:
@@ -577,7 +621,8 @@ def flow_times(
         if o.outcome == "done":
             done_n += 1
             returned += d.returns > 0
-            if began is not None and d.resolved is not None and d.resolved >= began:
+            zero_sp_work = any(lb in d.labels for lb in CYCLE_SKIP_LABELS)
+            if began is not None and d.resolved is not None and d.resolved >= began and not zero_sp_work:
                 # Cycle time (Kanban Guide): first In Progress -> Done, working days.
                 c = _wd_between(began, d.resolved)
                 cycle.append(c)

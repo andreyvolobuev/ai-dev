@@ -242,6 +242,9 @@ class ReviewInfo:
     resolved_by_other: tuple[str, ...] = field(default_factory=tuple)
     draft: bool = False  # still a Draft: does not wait for a review
     ready_at: str = ""  # last "marked as ready": the wait for a review starts here
+    # Merged MRs: working days the MR waited for reviewers vs for its author (who holds it).
+    reviewer_wd: float | None = None
+    author_wd: float | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -254,6 +257,40 @@ _DRAFT_TITLE_RE = re.compile(r"^\s*(?:\[?draft\]?:?|\(draft\)|wip:?)\s", re.I)
 
 def is_draft(title: str, flag: bool = False) -> bool:
     return flag or bool(_DRAFT_TITLE_RE.match(title or ""))
+
+
+def _who_holds(base: ReviewInfo, events: list[tuple[datetime, str]]) -> None:
+    """Split a merged MR's time from readiness to merge between reviewers and its author.
+
+    It waits for reviewers until they comment (then the author owes a change) or enough
+    of them approve (then the author owes the merge); an author's push hands it back.
+    """
+    merged = _parse(base.merged_at)
+    start = _parse(base.ready_at) or _parse(base.created_at)
+    if merged is None or start is None or merged <= start:
+        return
+    side, approvals, at = "reviewer", 0, start
+    spent = {"reviewer": 0.0, "author": 0.0}
+    for t, kind in events:
+        if t <= start or t >= merged:
+            if kind == "approve" and t <= start:
+                approvals += 1
+            continue
+        new = side
+        if kind == "review":
+            new = "author"
+        elif kind == "push":
+            new = "reviewer" if approvals < MIN_APPROVALS else side
+        elif kind == "approve":
+            approvals += 1
+            if approvals >= MIN_APPROVALS:
+                new = "author"
+        if new != side:
+            spent[side] += working_days_between(at, t)
+            side, at = new, t
+    spent[side] += working_days_between(at, merged)
+    base.reviewer_wd = round(spent["reviewer"], 2)
+    base.author_wd = round(spent["author"], 2)
 
 
 def review_from_notes(base: ReviewInfo, discussions: list[dict[str, Any]]) -> ReviewInfo:
@@ -287,6 +324,9 @@ def review_from_notes(base: ReviewInfo, discussions: list[dict[str, Any]]) -> Re
                 continue
             if system:
                 approvers.add(who)
+                at_ok = _parse(note.get("created_at"))
+                if at_ok is not None:
+                    events.append((at_ok, "approve"))
             at = _parse(note.get("created_at"))
             if at is not None and (first_at is None or at < first_at):
                 first_at, first_who = at, who
@@ -324,9 +364,10 @@ def review_from_notes(base: ReviewInfo, discussions: list[dict[str, Any]]) -> Re
     for _at, kind in sorted(events):
         if kind == "review":
             pending = True
-        elif pending:
+        elif kind == "push" and pending:
             base.rounds += 1
             pending = False
+    _who_holds(base, sorted(events))
     if first_at is not None:
         base.first_response_at = first_at.isoformat()
         base.first_responder = first_who
@@ -356,6 +397,8 @@ def review_stats(
     comments = conv = 0
     cycle: list[float] = []
     rounds: list[float] = []
+    reviewer_side: list[float] = []
+    author_side: list[float] = []
     sizes: list[float] = []  # changed lines of merged MRs (without lock files and generated code)
     comments_by: Counter[str] = Counter()
     judged_by: Counter[str] = Counter()
@@ -399,6 +442,9 @@ def review_stats(
             rounds.append(float(r.rounds))
             if r.diff_lines is not None:
                 sizes.append(float(r.diff_lines))
+            if r.reviewer_wd is not None and r.author_wd is not None:
+                reviewer_side.append(r.reviewer_wd)
+                author_side.append(r.author_wd)
             if r.diff_lines is not None and r.diff_lines > EMPTY_APPROVAL_MIN_LINES:
                 for who in r.approvers:
                     big_approvals += 1
@@ -446,6 +492,8 @@ def review_stats(
         "merge_open": len(merge_all) - len(merge),
         "cycle_p75": _quantile(cycle, 0.75),
         "rounds_p75": _quantile(rounds, 0.75),
+        "reviewer_side_p75": _quantile(reviewer_side, 0.75),
+        "author_side_p75": _quantile(author_side, 0.75),
         "size_p50": _quantile(sizes, 0.5),
         "size_p75": _quantile(sizes, 0.75),
         "size_big_pct": _pct(sum(1 for x in sizes if x > MR_BIG_LINES), len(sizes)),

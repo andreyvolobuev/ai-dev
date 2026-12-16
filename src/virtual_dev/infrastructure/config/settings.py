@@ -224,6 +224,8 @@ class Settings(BaseSettings):
     sprint_metrics_customer_field: str = "customfield_32545"
     # Open MRs older than this (days) go to the duty's «Брошенные MR» list.
     sprint_metrics_mr_stale_days: int = 30
+    # «DM. Распределительная пещера»: the only way in; its queue is part of «Вход в процесс».
+    sprint_metrics_cave_sprint_id: int = 3024
     # /api/flow answers are kept this long (seconds): one dashboard asks the same thing dozens of times.
     flow_api_cache_seconds: int = 60
     # A user token to read the core-dino group dm-duty if the app refuses the bot (optional).

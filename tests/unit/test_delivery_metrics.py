@@ -457,3 +457,21 @@ def test_failed_source_tiles_go_grey() -> None:
     out = mark_failed_sources(rows, ["gitlab"])
     assert [r["status"] for r in out] == [None, None, 2]
     assert out[0]["norm_note"] == "нет данных GitLab"
+
+
+def test_intake_way_into_the_process() -> None:
+    from virtual_dev.application.services.delivery_metrics import intake
+
+    at = datetime(2026, 12, 16, tzinfo=UTC)
+    start = datetime(2026, 12, 14, tzinfo=UTC)
+    no_sprint = [{"key": "DM-1", "fields": {"summary": "s", "reporter": {"name": "x"},
+                                           "created": "2026-12-10T10:00:00.000+0000"}}]
+    cave = [{"key": "DM-2", "fields": {"created": "2026-12-06T00:00:00.000+0000"}}]
+    details = {"DM-3": IssueDetail(key="DM-3", created=datetime(2026, 12, 4, tzinfo=UTC),
+                                   sp_set_at=datetime(2026, 12, 15, tzinfo=UTC))}
+    debt = [{"key": "DM-4", "fields": {"labels": ["dmp-sup"], "created": "2026-12-01T00:00:00.000+0000",
+                                       "resolutiondate": "2026-12-15T00:00:00.000+0000"}}]
+    r = intake(no_sprint, cave, details, debt, start=start, at=at, jira_url="j")
+    assert (r["no_sprint"], r["cave_open"], r["cave_age_p85"]) == (1, 1, 10.0)
+    assert (r["estimate_lag_p85"], r["sup_lead_p85"]) == (11.0, 14.0)
+    assert r["no_sprint_list"][0]["url"] == "j/browse/DM-1"

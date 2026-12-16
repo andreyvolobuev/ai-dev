@@ -39,6 +39,7 @@ from virtual_dev.application.services.delivery_metrics import (
     burndown_evenness,
     challenge_backlog,
     debt_backlog,
+    intake,
     estimate_accuracy,
     flow_times,
     punted_by_status,
@@ -68,7 +69,7 @@ from virtual_dev.infrastructure.db.models import SprintMetricsRow
 _MSK = timezone(timedelta(hours=3))
 
 # Bump when the computation changes: closed sprints get recomputed once.
-METRICS_VERSION = 28
+METRICS_VERSION = 29
 FINAL_AFTER = timedelta(days=1)  # a closed sprint is recounted for a day, then frozen
 
 _REPORT_BUCKETS = (
@@ -119,7 +120,8 @@ DUTY_CHANNELS = tuple(r.name for r in duty_metrics.DUTY_CHANNEL_RULES)  # added 
 DUTY_LABEL_JQL = "labels = dm-duty ORDER BY created ASC"
 KRUS_CHANNEL = "krusenstern-prod-alerts"
 # Keys measured only while the sprint runs: kept when the sprint closes.
-SNAPSHOT_KEYS = ("backlog", "krus_open", "stale")  # known only while running: kept at the close
+REVIEW_FETCH_PARALLEL = 6  # GitLab requests at once when reading MR discussions
+SNAPSHOT_KEYS = ("backlog", "krus_open", "stale", "intake")  # known only while running: kept at the close
 
 
 class _AbsenceSource(Protocol):
@@ -148,6 +150,7 @@ class SprintMetricsCollector:
         requests_since: date | None = None,
         dor_full_since: date | None = None,
         mr_stale_days: int = 30,
+        cave_sprint_id: int = 0,
         dino_token: str = "",
     ) -> None:
         # The duty process starts on this day; before it alerts are shown without a verdict.
@@ -155,6 +158,9 @@ class SprintMetricsCollector:
         self._requests_since = requests_since or date(2026, 9, 1)
         self._dor_full_since = dor_full_since
         self._mr_stale_days = mr_stale_days
+        self._cave_sprint_id = cave_sprint_id
+        # (project_id, iid) -> (discussions, diff lines) of merged MRs: they do not change.
+        self._merged_mr_cache: dict[tuple[int, int], tuple[list[dict[str, Any]], int | None]] = {}
         self._dino_token = dino_token
         self._mm = mattermost
         self._duty_channels = duty_channels
@@ -463,6 +469,7 @@ class SprintMetricsCollector:
         out["stale"] = stale_issues(details, now, self._jira_url)
         checks = {
             "external": self._external,
+            "intake": lambda: self._intake(details, now, sprint.start),
             "next_sprint": lambda: self._next_sprint(_parse_jira_datetime(sprint_raw.get("endDate"))),
         }
         for name, fn in checks.items():
@@ -798,27 +805,53 @@ class SprintMetricsCollector:
             r["title"] = titles.get(r.get("key"), "")
 
     async def _reviews(self, mrs: list[MergeRequestInfo], now: datetime) -> dict[str, Any]:
+        """Review numbers of the team's MRs. A merged MR does not change any more: its
+        discussions and diff size are cached between ticks; the rest is fetched in parallel."""
         own = [m for m in mrs if m.repo.split("/")[0] in self._own_groups]
-        reviews: list[ReviewInfo] = []
-        for m in own:
+        limit = asyncio.Semaphore(REVIEW_FETCH_PARALLEL)
+
+        async def one(m: MergeRequestInfo) -> ReviewInfo:
             base = ReviewInfo(
                 author=m.author, repo=m.repo, iid=m.iid, title=m.title, url=m.url,
                 state=m.state, created_at=m.created_at, merged_at=m.merged_at,
                 draft=m.draft,
             )
-            try:
-                disc = await asyncio.to_thread(self._gitlab.discussions, m.project_id, m.iid)
-            except Exception:
-                logger.warning("sprint metrics: discussions failed for {}", m.url)
-                disc = []
-            info = review_from_notes(base, disc)
-            if m.merged_at and info.approvals:
-                try:
-                    info.diff_lines = await asyncio.to_thread(self._gitlab.diff_lines, m.project_id, m.iid)
-                except Exception:
-                    logger.warning("sprint metrics: diff size failed for {}", m.url)
-            reviews.append(info)
+            key = (m.project_id, m.iid)
+            cached = self._merged_mr_cache.get(key) if m.merged_at else None
+            if cached is not None:
+                disc, lines = cached
+            else:
+                async with limit:
+                    try:
+                        disc = await asyncio.to_thread(self._gitlab.discussions, m.project_id, m.iid)
+                    except Exception:
+                        logger.warning("sprint metrics: discussions failed for {}", m.url)
+                        disc, lines = None, None
+                    else:
+                        lines = None
+                        if m.merged_at:
+                            try:
+                                lines = await asyncio.to_thread(self._gitlab.diff_lines, m.project_id, m.iid)
+                            except Exception:
+                                logger.warning("sprint metrics: diff size failed for {}", m.url)
+                if m.merged_at and disc is not None:
+                    self._merged_mr_cache[key] = (disc, lines)
+            info = review_from_notes(base, disc or [])
+            if m.merged_at:
+                info.diff_lines = lines
+            return info
+
+        reviews = list(await asyncio.gather(*(one(m) for m in own)))
         return review_stats(reviews, now=now, team=self._team)
+
+    def _intake(self, details: dict[str, Any], now: datetime, start: datetime | None) -> dict[str, Any]:
+        fields = ["summary", "reporter", "created"]
+        no_sprint = self._client.raw_search(
+            "project = DM AND sprint is EMPTY AND resolution = Unresolved AND created >= -90d", fields)
+        cave = (self._client.raw_search(f"sprint = {self._cave_sprint_id} AND resolution = Unresolved", fields)
+                if self._cave_sprint_id else [])
+        return intake(no_sprint, cave, details, self._debt_raw, start=start or now, at=now,
+                      jira_url=self._jira_url)
 
     def _external(self) -> list[dict[str, Any]]:
         found = self._client.search_details(EXTERNAL_FILTER_JQL)

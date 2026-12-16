@@ -297,6 +297,7 @@ TILE_NAMES: list[tuple[str, str]] = [
     ("MR ждут первого ответа", "Ждут ревью"),
     ("Брошенные MR", "Брошенные MR"),
     ("Саппорт просрочен", "Саппорт просрочен"),
+    ("Задачи без спринта", "В обход шаблона"),
 ]
 MEDIAN_SPAN_FIELD = "Медиана за"
 TILE_COLORS = {OK: "#73BF69", WATCH: "#FF9830", BAD: "#F2495C", None: "#6e6e6e"}
@@ -386,7 +387,7 @@ TILE_DIRS: list[Direction] = [
     "down", "down", "down", "up", "down", "down", "down",
     "down", "up", "up", "down", "down", "down", "down", "down", "down",
     "up", "down", "down", "down", (80, 100), "down", "down", "down", "down", "down",
-    "down", "down", "down", "down",
+    "down", "down", "down", "down", "down",
 ]
 
 
@@ -654,7 +655,9 @@ def process_row(row: SprintMetricsRow) -> dict[str, Any]:
         "open_age_median": (proc.get("flow") or {}).get("open_age_median"),
         **{k: (proc.get("flow") or {}).get(k) for k in (
             "cycle_p50", "cycle_p85", "cycle_small_p85", "cycle_big_p85", "no_return_pct", "wait_pct")},
-        **{k: rv.get(k) for k in ("size_p50", "size_p75", "size_big_pct")},
+        **{k: rv.get(k) for k in ("size_p50", "size_p75", "size_big_pct", "reviewer_side_p75", "author_side_p75")},
+        **{k: (proc.get("intake") or {}).get(k) for k in (
+            "no_sprint", "cave_open", "cave_age_p85", "estimate_lag_p85", "sup_lead_p85")},
         "tail_pct": tail_pct(row),
         "bugs_prod": bg.get("prod"),
         "bugs_prod_urgent": bg.get("prod_urgent"),
@@ -967,6 +970,12 @@ def sprint_kpi(rows: list[SprintMetricsRow], cur: SprintMetricsRow) -> list[dict
         if not logged_ok:
             row["norm_note"] = "время списано не полностью"
         out.append(row)
+    ik = proc.get("intake")
+    if isinstance(ik, dict):
+        out.append(_row("Груминг", "Задачи без спринта", ik.get("no_sprint"), "шт", "0", _zero(ik.get("no_sprint")),
+                        "Открытые задачи DM без спринта, созданные за 90 дней: заведены в обход шаблона, который "
+                        f"ставит спринт пещеры. На груминге их переоформляют или закрывают. В пещере сейчас "
+                        f"{ik.get('cave_open')}, возраст P85 {ik.get('cave_age_p85')} дн. Список внизу"))
     pk = proc.get("poker") or {}
     if pk.get("rounds"):
         out.append(_row("Груминг", "Оценки с большим разбросом", pk.get("big_spread"), "шт", "0",
@@ -1256,6 +1265,14 @@ TREND_SERIES: list[tuple[str, str, str, str, str]] = [
     ("Время цикла", "Больше 2 SP, P85", "t", "cycle_big_p85", "дн."),
     ("Возвраты и ожидание", "Закрыто без возвратов", "t", "no_return_pct", "%"),
     ("Возвраты и ожидание", "Ожидание в цикле", "t", "wait_pct", "%"),
+    ("Кто держит MR", "Ждёт ревьюеров, P75", "t", "reviewer_side_p75", "дн."),
+    ("Кто держит MR", "Ждёт автора, P75", "t", "author_side_p75", "дн."),
+    ("Концентрация ревью", "У самого активного ревьюера", "t", "top_reviewer_pct", "%"),
+    ("Вход в процесс", "В обход шаблона", "t", "no_sprint", "шт"),
+    ("Вход в процесс", "В пещере", "t", "cave_open", "шт"),
+    ("Вход в процесс, дн.", "Возраст пещеры, P85", "t", "cave_age_p85", "дн."),
+    ("Вход в процесс, дн.", "До оценки, P85", "t", "estimate_lag_p85", "дн."),
+    ("Вход в процесс, дн.", "Саппорт до закрытия, P85", "t", "sup_lead_p85", "дн."),
     ("Размер MR", "P50", "t", "size_p50", "строк"),
     ("Размер MR", "P75", "t", "size_p75", "строк"),
     ("Размер MR", "Больше 400 строк", "t", "size_big_pct", "%"),
@@ -1419,7 +1436,8 @@ MEDIAN_DIRS: dict[str, Direction] = {
     "status_review_p85": "down", "status_test_p85": "down", "wip_per_person": "down",
     "open_age_median": "down", "cycle_p50": "down", "cycle_p85": "down", "cycle_small_p85": "down",
     "cycle_big_p85": "down", "no_return_pct": "up", "wait_pct": "down", "size_p50": "down", "size_p75": "down",
-    "size_big_pct": "down",
+    "size_big_pct": "down", "reviewer_side_p75": "down", "author_side_p75": "down", "top_reviewer_pct": "down", "no_sprint": "down", "cave_open": "down",
+    "cave_age_p85": "down", "estimate_lag_p85": "down", "sup_lead_p85": "down",
 }
 
 
@@ -1740,6 +1758,7 @@ def build_router(factory: async_sessionmaker[AsyncSession], cache_seconds: float
             "in_work": [{**x, "url": f"{jira_url}/browse/{x['key']}"}
                         for x in (proc.get("flow") or {}).get("in_work") or []],
             "sup_overdue": debt_list,
+            "no_sprint": (proc.get("intake") or {}).get("no_sprint_list") or [],
             "third_sprint": [
                 {"key": i.get("key"), "title": i.get("summary"), "assignee": i.get("assignee"),
                  "status": i.get("status"), "sprints": i.get("sprints_count"), "sp": i.get("sp_initial"),

@@ -483,3 +483,21 @@ def test_review_cycle_starts_not_before_ready_and_waiting_count() -> None:
     r = review_stats([mr, waiting], now=datetime(2026, 12, 10, 12, tzinfo=UTC))
     assert r["cycle_p75"] == 1.0 and r["merge_open"] == 1 and r["merge_n"] == 2
     assert r["waiting_count"] == 1
+
+
+def test_who_holds_the_mr() -> None:
+    from virtual_dev.application.services.process_metrics import ReviewInfo, review_from_notes
+
+    def note(who, body, at, system=False):
+        return {"notes": [{"author": {"username": who}, "body": body, "system": system,
+                           "created_at": at}]}
+
+    base = ReviewInfo(author="a", repo="r", iid=1, title="t", url="u", state="merged",
+                      created_at="2026-12-07T10:00:00+03:00", merged_at="2026-12-11T10:00:00+03:00")
+    r = review_from_notes(base, [
+        note("b", "issue: fix it", "2026-12-08T10:00:00+03:00"),          # reviewers -> author
+        note("a", "added 1 commit", "2026-12-09T10:00:00+03:00", True),    # author -> reviewers
+        note("b", "approved this merge request", "2026-12-10T10:00:00+03:00", True),
+        note("c", "approved this merge request", "2026-12-10T10:00:00+03:00", True),  # -> author merges
+    ])
+    assert (r.reviewer_wd, r.author_wd, r.rounds) == (2.0, 2.0, 1)
