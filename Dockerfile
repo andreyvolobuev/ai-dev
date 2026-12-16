@@ -1,13 +1,8 @@
 # syntax=docker-hub.2gis.ru/docker-io/docker/dockerfile:1
 
-# Default values are for local builds.
-# In CI/CD PYTHON_REPOSITORY and PYTHON_TAG come from the devops pipeline.
-ARG PYTHON_VERSION=3.13
-ARG UBUNTU_RELEASE=24.04
-ARG PYTHON_REPOSITORY=devops/library/python
-ARG PYTHON_TAG=0.1.49
-
-FROM docker-hub.2gis.ru/${PYTHON_REPOSITORY}-${PYTHON_VERSION}-ubuntu-${UBUNTU_RELEASE}:${PYTHON_TAG}
+# The base image tag is written out in full so Renovate Bot (renovate.json) can bump it:
+# old tags are removed from docker-hub.2gis.ru, and a removed tag breaks the build.
+FROM docker-hub.2gis.ru/devops/library/python-3.13-ubuntu-24.04:0.1.49
 
 ENV WORKDIR_PATH=/app
 ENV PYTHONUNBUFFERED=1 \

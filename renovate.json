@@ -1,0 +1,8 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": "Only the Docker base images: their old tags disappear from docker-hub.2gis.ru and break the build.",
+  "enabledManagers": ["dockerfile"],
+  "ignorePaths": ["workspaces/**"],
+  "dependencyDashboard": false,
+  "labels": ["renovate"]
+}
