@@ -305,6 +305,16 @@ def test_flow_times() -> None:
     # Cycle time: first In Progress -> Done; 1 SP is a small issue.
     assert (r["cycle_p50"], r["cycle_p85"], r["cycle_small_p85"], r["cycle_big_p85"]) == (5.0, 5.0, 5.0, None)
     assert r["no_return_pct"] == 100.0 and r["wait_pct"] == 0.0
+    # A day in Waiting For Response inside the cycle is counted as waiting.
+    w = IssueDetail(key="W", status="Done", created=datetime(2026, 11, 20, tzinfo=UTC),
+                    resolved=datetime(2026, 12, 3, 9, tzinfo=UTC), status_changes=(
+        ("2026-11-30T09:00:00.000+0000", "To Do", "In Progress"),
+        ("2026-12-01T09:00:00.000+0000", "In Progress", "Waiting For Response"),
+        ("2026-12-02T09:00:00.000+0000", "Waiting For Response", "In Progress"),
+        ("2026-12-03T09:00:00.000+0000", "In Progress", "Done"),
+    ))
+    r = flow_times([_o("W")], {"W": w}, start=start, end=end, now=datetime(2026, 12, 4, 9, tzinfo=UTC))
+    assert r["wait_pct"] == 33.3
 
 
 def test_fmt_wh_and_not_code_files() -> None:

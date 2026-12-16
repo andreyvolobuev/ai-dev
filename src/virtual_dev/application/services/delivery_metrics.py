@@ -639,10 +639,10 @@ def flow_times(
             per: dict[str, float] = defaultdict(float)
             for (t0, st), (t1, _next) in zip(marks, marks[1:], strict=False):
                 g = group_status(st)
-                if g in FLOW_GROUPS:
+                if g in FLOW_GROUPS or g == WAIT_GROUP:
                     per[g] += _wd_between(t0, t1)
             for g, v in per.items():
-                if v > 0:
+                if v > 0 and g in FLOW_GROUPS:
                     spent[g].append(v)
             # Waiting (Waiting For Response, Blocked) within the cycle: work vs waits.
             if began is not None:

@@ -40,8 +40,8 @@ def test_burndown_closed_plan_and_usual() -> None:
     old = row("closed", [("2026-11-30", 5), ("2026-12-01", 5)], 10)
     cur = row("closed", [("2026-12-07", 2), ("2026-12-08", 4)], 20, [{"sp": 3, "added_at": "2026-12-08 10:00"}])
     out = burndown([old, cur], cur)
-    assert out == [{"day": "07.12", "closed": 2.0, "plan": 20.0, "usual": 10.0},
-                   {"day": "08.12", "closed": 6.0, "plan": 23.0, "usual": 20.0}]
+    assert out == [{"n": 1, "day": "07.12", "closed": 2.0, "plan": 20.0, "usual": 10.0},
+                   {"n": 2, "day": "08.12", "closed": 6.0, "plan": 23.0, "usual": 20.0}]
 
 
 def test_balance_bars_fact_and_norm() -> None:

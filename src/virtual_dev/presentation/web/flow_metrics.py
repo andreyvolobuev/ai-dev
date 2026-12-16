@@ -1526,7 +1526,7 @@ def burndown(rows: list[SprintMetricsRow], cur: SprintMetricsRow) -> list[dict[s
         closed += d.get("sp") or 0.0
         plan = planned + sum(_num(x.get("sp")) or 0.0 for x in scope if (x.get("added_at") or "")[:10] <= d["day"])
         usual = _median([c[i] for c in past if len(c) > i])
-        out.append({"day": f"{d['day'][8:10]}.{d['day'][5:7]}", "closed": round(closed, 1), "plan": round(plan, 1),
+        out.append({"n": i + 1, "day": f"{d['day'][8:10]}.{d['day'][5:7]}", "closed": round(closed, 1), "plan": round(plan, 1),
                     "usual": round(usual * planned / 100, 1) if usual is not None else None})
     return out
 
