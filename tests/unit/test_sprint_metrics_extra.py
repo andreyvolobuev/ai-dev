@@ -201,3 +201,16 @@ def test_hours_norms_setting() -> None:
     from virtual_dev.infrastructure.container import _hours_norms
 
     assert _hours_norms("g.golovin=4, x.y=5.5, broken, =3") == {"g.golovin": 4.0, "x.y": 5.5}
+
+
+def test_added_without_urgency_counts_even_if_taken_out() -> None:
+    report = {**REPORT, "puntedIssues": [_e("DM-4", "bob", 1)],
+              "issueKeysAddedDuringSprint": {"DM-2": True, "DM-4": True}}
+    details = {**DETAILS, "DM-4": _d("DM-4", "bob")}
+    m = compute_sprint_metrics(S, report, details, {4: S})
+    items = enrich(
+        m, window=WINDOW, details=details, period_issues=PERIOD, merge_requests=MRS,
+        absences=None, team=["alice", "bob"], own_groups=("sd-data-mining", "sd-bots"), jira_url="https://jira",
+    )
+    assert [i.key for i in items if i.kind == "added_unjustified"] == ["DM-4"]
+    assert next(d for d in m.developers if d.assignee == "bob").added_unjustified == 1

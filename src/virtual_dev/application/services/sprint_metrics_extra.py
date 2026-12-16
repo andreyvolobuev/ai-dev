@@ -271,7 +271,8 @@ def enrich(
         for dev in both(login):
             dev.returns_count += detail.returns
 
-        if not issue.planned and issue.outcome != "removed" and detail.priority not in _URGENT:
+        # Added without urgency is a violation even if it was taken out later.
+        if not issue.planned and detail.priority not in _URGENT:
             for dev in both(login):
                 dev.added_unjustified += 1
             items.append(UnplannedItem(

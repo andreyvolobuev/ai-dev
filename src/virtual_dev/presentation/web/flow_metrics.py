@@ -14,9 +14,12 @@ only. How to read them: Confluence, DM › Про команду › Согла�
 
 from __future__ import annotations
 
+import asyncio
+import functools
 import re
 import statistics
-from collections.abc import Callable
+import time
+from collections.abc import Awaitable, Callable
 from datetime import date, datetime, timedelta, timezone
 from typing import Any
 
@@ -1307,8 +1310,55 @@ def median_tiles(pipe: list[dict[str, Any]], proc: list[dict[str, Any]],
 
 
 # ------------------------------------------------------------------ router
-def build_router(factory: async_sessionmaker[AsyncSession]) -> APIRouter:
+class AnswerCache:
+    """Keeps each endpoint's answer for ``ttl`` seconds, keyed by its query parameters.
+
+    A dashboard fires the same request dozens of times (53 medians panels on «DM. Спринт»);
+    the data changes every 30 minutes, so a short TTL costs nothing in freshness.
+    Concurrent misses for one key wait for a single computation.
+    """
+
+    MAX_KEYS = 500
+
+    def __init__(self, ttl: float) -> None:
+        self.ttl = ttl
+        self._data: dict[tuple[Any, ...], tuple[float, Any]] = {}
+        self._locks: dict[tuple[Any, ...], asyncio.Lock] = {}
+
+    def _fresh(self, key: tuple[Any, ...]) -> tuple[bool, Any]:
+        hit = self._data.get(key)
+        if hit is not None and time.monotonic() - hit[0] < self.ttl:
+            return True, hit[1]
+        return False, None
+
+    async def get(self, key: tuple[Any, ...], compute: Callable[[], Awaitable[Any]]) -> Any:
+        if self.ttl <= 0:
+            return await compute()
+        ok, val = self._fresh(key)
+        if ok:
+            return val
+        async with self._locks.setdefault(key, asyncio.Lock()):
+            ok, val = self._fresh(key)
+            if ok:
+                return val
+            val = await compute()
+            if len(self._data) >= self.MAX_KEYS:
+                now = time.monotonic()
+                self._data = {k: v for k, v in self._data.items() if now - v[0] < self.ttl}
+                self._locks = {k: v for k, v in self._locks.items() if k in self._data or k == key}
+            self._data[key] = (time.monotonic(), val)
+            return val
+
+    def wrap(self, fn: Callable[..., Awaitable[Any]]) -> Callable[..., Awaitable[Any]]:
+        @functools.wraps(fn)
+        async def inner(**kwargs: Any) -> Any:
+            return await self.get((fn.__name__, *sorted(kwargs.items())), lambda: fn(**kwargs))
+        return inner
+
+
+def build_router(factory: async_sessionmaker[AsyncSession], cache_seconds: float = 0) -> APIRouter:
     router = APIRouter()
+    cached = AnswerCache(cache_seconds).wrap
 
     async def rows_sorted() -> list[SprintMetricsRow]:
         async with session_scope(factory) as session:
@@ -1326,12 +1376,14 @@ def build_router(factory: async_sessionmaker[AsyncSession]) -> APIRouter:
         return None
 
     @router.get("/api/flow/kpi")
+    @cached
     async def kpi(sprint: str = "current") -> list[dict[str, Any]]:
         rows = await rows_sorted()
         cur = pick(rows, sprint)
         return sprint_kpi(rows, cur) if cur is not None else []
 
     @router.get("/api/flow/kpi/tiles")
+    @cached
     async def kpi_tiles_api(sprint: str = "current", process: str = "") -> list[dict[str, Any]]:
         rows = await rows_sorted()
         cur = pick(rows, sprint)
@@ -1342,6 +1394,7 @@ def build_router(factory: async_sessionmaker[AsyncSession]) -> APIRouter:
         return kpi_tiles(sprint_kpi(rows, cur), process, sprint_kpi(rows, prev) if prev is not None else None)
 
     @router.get("/api/flow/kpi/canvas")
+    @cached
     async def kpi_canvas_api(sprint: str = "current") -> list[dict[str, Any]]:
         rows = await rows_sorted()
         cur = pick(rows, sprint)
@@ -1352,6 +1405,7 @@ def build_router(factory: async_sessionmaker[AsyncSession]) -> APIRouter:
         return [kpi_canvas(sprint_kpi(rows, cur), sprint_kpi(rows, prev) if prev is not None else None)]
 
     @router.get("/api/flow/updated")
+    @cached
     async def updated() -> list[dict[str, Any]]:
         """When the data was last collected, for the dashboard header («Данные на ...»)."""
         rows = await rows_sorted()
@@ -1370,17 +1424,20 @@ def build_router(factory: async_sessionmaker[AsyncSession]) -> APIRouter:
         return [{"text": at.strftime("%d.%m %H:%M МСК")}]
 
     @router.get("/api/flow/pipeline")
+    @cached
     async def pipeline(n: int = 12) -> list[dict[str, Any]]:
         rows = await rows_sorted()
         start = max(len(rows) - n, 0)
         return [pipeline_row(rows[i], _typical_sp(rows, i)) for i in range(start, len(rows))]
 
     @router.get("/api/flow/process/trend")
+    @cached
     async def process_trend(n: int = 12) -> list[dict[str, Any]]:
         rows = await rows_sorted()
         return [process_row(r) for r in rows[-n:]]
 
     @router.get("/api/flow/medians")
+    @cached
     async def medians(n: int = HISTORY, chart: str = "") -> list[dict[str, Any]]:
         """Every trend series: median of the last n closed sprints (a baseline for goals).
 
@@ -1403,6 +1460,7 @@ def build_router(factory: async_sessionmaker[AsyncSession]) -> APIRouter:
         return tiles
 
     @router.get("/api/flow/list")
+    @cached
     async def lists(kind: str, sprint: str = "current") -> list[dict[str, Any]]:
         rows = await rows_sorted()
         cur = pick(rows, sprint)
@@ -1455,6 +1513,7 @@ def build_router(factory: async_sessionmaker[AsyncSession]) -> APIRouter:
 
     # ------------------------------------------------------------ people
     @router.get("/api/flow/people/norm")
+    @cached
     async def people_norm(n: int = HISTORY) -> list[dict[str, Any]]:
         """Medians over the last n closed sprints: tasks, SP, hours logged."""
         rows = await rows_sorted()
@@ -1495,6 +1554,7 @@ def build_router(factory: async_sessionmaker[AsyncSession]) -> APIRouter:
         return sorted(out, key=lambda r: (r["assignee"] == "Команда", r["assignee"]))
 
     @router.get("/api/flow/people/duty")
+    @cached
     async def people_duty(sprint: str = "current") -> list[dict[str, Any]]:
         """Duty by person: alerts and requests that came during their shifts in the sprint."""
         rows = await rows_sorted()
@@ -1504,6 +1564,7 @@ def build_router(factory: async_sessionmaker[AsyncSession]) -> APIRouter:
         return duty_by_person(cur.process_json or {})
 
     @router.get("/api/flow/people/transparency")
+    @cached
     async def transparency(sprint: str = "current", n: int = HISTORY) -> list[dict[str, Any]]:
         rows = await rows_sorted()
         cur = pick(rows, sprint)
@@ -1536,6 +1597,7 @@ def build_router(factory: async_sessionmaker[AsyncSession]) -> APIRouter:
         return out
 
     @router.get("/api/flow/people/signals")
+    @cached
     async def signals(n: int = HISTORY, show: str = Query("fired", alias="all")) -> list[dict[str, Any]]:
         """Each person: last 2 closed sprints vs their own n before. Fired only by default."""
         rows = await rows_sorted()
