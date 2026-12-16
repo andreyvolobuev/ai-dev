@@ -390,3 +390,45 @@ def test_mr_hygiene_old_or_closed_task() -> None:
     rows = mr_hygiene(mrs, {"DM-1": False, "DM-2": True, "DM-4": False}, now=now, stale_days=30)
     assert [r["url"] for r in rows] == ["u3", "u2"]
     assert rows[0]["why"] == "старше 30 дн." and rows[1]["why"] == "задача закрыта"
+
+
+def test_evenness_counts_the_closing_monday() -> None:
+    # The sprint ends on Sunday 13.12 and is closed on Monday 14.12 after the last daily.
+    first, last = date(2026, 11, 30), date(2026, 12, 13)
+    details = {"A": IssueDetail(key="A", resolved=datetime(2026, 12, 14, 11, tzinfo=MSK)),
+               "B": IssueDetail(key="B", resolved=datetime(2026, 12, 12, 11, tzinfo=MSK))}
+    r = burndown_evenness([_o("A", sp=3), _o("B", sp=2)], details, planned_sp=10, first=first, last=last)
+    monday = next(d for d in r["days"] if d["day"] == "2026-12-14")
+    assert monday["sp"] == 5 and r["max_pct"] == 50.0
+
+
+def test_not_a_bug_resolutions_are_left_out() -> None:
+    from virtual_dev.application.services.delivery_metrics import bugs
+
+    t = datetime(2026, 12, 2, 10, tzinfo=MSK)
+    found = {k: IssueDetail(key=k, labels=("dm-prod-bug",), created=t, resolved=t + timedelta(days=1), resolution=r)
+             for k, r in (("A", "Done"), ("B", "Duplicate"), ("C", "Won't Do"), ("D", "Cannot Reproduce"))}
+    r = bugs(found, start=t - timedelta(days=1), end=t + timedelta(days=10), now=t + timedelta(days=5),
+             jira_url="https://jira")
+    assert r["prod"] == 1 and r["closed"] == 1
+
+
+def test_estimated_after_the_start_is_not_ready() -> None:
+    from virtual_dev.application.services.sprint_metrics_extra import _dor_problems
+
+    d = IssueDetail(key="DM-1", labels=("dmp-bus",), project="DM", epic="DM-9", components=("Rainbow",),
+                    story_points=3)
+    o = _o("DM-1", sp=3)
+    o = IssueOutcome(**{**o.__dict__, "sp_initial": None})
+    assert _dor_problems(d, o) == ["нет оценки на старте"]
+
+
+def test_failed_source_tiles_go_grey() -> None:
+    from virtual_dev.presentation.web.flow_metrics import mark_failed_sources
+
+    rows = [{"process": "Код-ревью", "metric": "Мерж MR", "status": 0},
+            {"process": "Планирование", "metric": "MR без задачи в названии", "status": 0},
+            {"process": "Дейли", "metric": "Время", "status": 2}]
+    out = mark_failed_sources(rows, ["gitlab"])
+    assert [r["status"] for r in out] == [None, None, 2]
+    assert out[0]["norm_note"] == "нет данных GitLab"

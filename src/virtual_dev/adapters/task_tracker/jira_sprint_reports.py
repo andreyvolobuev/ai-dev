@@ -19,6 +19,7 @@ from virtual_dev.adapters.task_tracker.jira import (
     _parse_jira_datetime,
 )
 from virtual_dev.application.services.sprint_metrics import IssueDetail, SprintRef, Worklog
+from virtual_dev.application.services.sprint_metrics_extra import worked_day
 
 _SPRINT_ID_RE = re.compile(r"[\[,]id=(\d+)[,\]]")
 _SPRINT_NAME_RE = re.compile(r"[\[,]name=([^,\]]*)[,\]]")
@@ -117,7 +118,7 @@ class JiraSprintReportClient:
             "fields": ",".join([
                 "labels", "summary", "status", "project", "assignee", "priority",
                 "issuetype", "components", "resolutiondate", "worklog",
-                "description", "created", "creator", "duedate", self._customer_field,
+                "description", "created", "creator", "duedate", "resolution", self._customer_field,
                 f["sprint"], f["epic"], f["sp"],
             ]),
             "expand": "changelog",
@@ -250,7 +251,8 @@ class JiraSprintReportClient:
         sp = f.get(ids["sp"])
         worklogs = self._worklogs(issue["key"], f.get("worklog"))
         for w in worklogs:
-            wd = _parse_jira_datetime(w.day + "T23:00:00.000+0000") if w.day else None
+            # A worklog is dated the day of the daily; the work was the working day before.
+            wd = _parse_jira_datetime(worked_day(w.day) + "T23:00:00.000+0000") if w.day else None
             if wd is not None and (last_activity is None or wd > last_activity):
                 last_activity = wd
         raw_sprints = f.get(ids["sprint"])
@@ -276,12 +278,15 @@ class JiraSprintReportClient:
             sprint_added=tuple(sprint_added),
             created=_parse_jira_datetime(f.get("created")),
             creator=str((f.get("creator") or {}).get("name") or ""),
-            approved_by=approved_by,
+            # Set at creation: the changelog has no record of it, the creator put it.
+            approved_by=approved_by or (str((f.get("creator") or {}).get("name") or "")
+                                        if APPROVED_LABEL in (f.get("labels") or ()) else ""),
             approved_at=approved_at,
             last_activity=last_activity,
             has_thread_link=bool(_THREAD_RE.search(str(f.get("description") or ""))),
             customer=str(f.get(self._customer_field) or "").strip(),
             has_due=bool(f.get("duedate")),
+            resolution=str((f.get("resolution") or {}).get("name") or ""),
             dor_text=dor_text_flags(str(f.get("description") or "")),
             status_changes=tuple(status_changes),
             sp_set_at=sp_set_at or _parse_jira_datetime(f.get("created")),

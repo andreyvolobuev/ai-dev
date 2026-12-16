@@ -475,12 +475,23 @@ def pace_pct(row: SprintMetricsRow, t: dict[str, Any]) -> float | None:
     start = row.start_at.astimezone(msk).date()
     today = datetime.now(msk).date()
     days = len(_accounted_days(start, today))
-    # Each person's own capacity by now: available hours on the days already logged
-    # (absences and personal norms, e.g. 4 h a day) / 6 hours per SP.
-    capacity = {str(d.get("assignee")): float(d["covered_avail_h"]) / HOURS_PER_SP
-                for d in row.developers_json or []
-                if d.get("assignee") != TEAM_LOGIN and isinstance(d.get("covered_avail_h"), (int, float))
-                and d.get("absences_known")}
+    # Each person's own capacity by now, over the same accounted days as the closed SP:
+    # available hours a day (absences and personal norms, e.g. 4 h a day) x accounted
+    # days / 6 hours per SP. Hours a day come from the days already logged, or from the
+    # whole sprint while none is logged yet.
+    capacity: dict[str, float] = {}
+    for d in row.developers_json or []:
+        if d.get("assignee") == TEAM_LOGIN or not d.get("absences_known"):
+            continue
+        cov_days, cov_h = d.get("covered_days"), d.get("covered_avail_h")
+        if isinstance(cov_days, int) and cov_days > 0 and isinstance(cov_h, (int, float)):
+            per_day = float(cov_h) / cov_days
+        else:
+            wd, avail = _num(d.get("work_days")), _num(d.get("avail_hours"))
+            if not wd or avail is None:
+                continue
+            per_day = avail / wd
+        capacity[str(d.get("assignee"))] = per_day * days / HOURS_PER_SP
     expected = expected_by_queue(row.issues_json or [], days, capacity)
     if not expected:
         return None
@@ -1014,7 +1025,26 @@ def sprint_kpi(rows: list[SprintMetricsRow], cur: SprintMetricsRow) -> list[dict
                         "шт", "0", _zero(retro.get("carried")),
                         "retro-action-item, не закрытые к концу спринта"
                         + (f". Обычно закрываем за {med:g} спр." if med else "")))
-    return out
+    return mark_failed_sources(out, proc.get("failed_sources") or [])
+
+
+# Which tiles a source feeds: when it failed in the last run they go grey, not 0 or green.
+SOURCE_ROWS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
+    # source: (processes, metric prefixes)
+    "gitlab": (("Код-ревью",), ("MR без задачи",)),
+    "worklog": (("Дейли",), ("Задачи, оценённые точно",)),
+}
+SOURCE_NAMES = {"gitlab": "GitLab", "worklog": "списаний времени"}
+
+
+def mark_failed_sources(rows: list[dict[str, Any]], failed: list[str]) -> list[dict[str, Any]]:
+    for src in failed:
+        procs, prefixes = SOURCE_ROWS.get(src, ((), ()))
+        for r in rows:
+            if r["process"] in procs or any(r["metric"].startswith(p) for p in prefixes):
+                r["status"] = None
+                r["norm_note"] = f"нет данных {SOURCE_NAMES.get(src, src)}"
+    return rows
 
 
 # (chart, series, source: p = pipeline / t = process trend, field, unit)

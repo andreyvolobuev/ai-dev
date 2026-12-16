@@ -216,8 +216,11 @@ def enrich(
             w.hours for w in detail.worklogs
             if start.isoformat() <= worked_day(w.day) <= covered_end.isoformat()
         )
-        for who in (login, TEAM_LOGIN):
-            covered_logged[who] = covered_logged.get(who, 0.0) + cov_h
+        covered_logged[login] = covered_logged.get(login, 0.0) + cov_h
+        # The team's share counts the same people as its available hours (the denominator):
+        # people from the team list with a norm, not anyone who logged time on a DM task.
+        if covered_avail.get(login, 0.0) > 0:
+            covered_logged[TEAM_LOGIN] = covered_logged.get(TEAM_LOGIN, 0.0) + cov_h
         if field in ("logged_out_h", "logged_other_h"):
             out_of_sprint_h[(login, key)] = out_of_sprint_h.get((login, key), 0.0) + hours
             items.append(UnplannedItem(
@@ -296,7 +299,12 @@ def enrich(
 
     # -- code -----------------------------------------------------------
     for mr in merge_requests:
-        if not (start.isoformat() <= mr.created_at[:10] <= end.isoformat()):
+        # One rule with the review metrics: a merged MR belongs to the sprint it was merged
+        # in, an open one to the running sprint (only the running sprint gets open MRs).
+        if mr.merged_at:
+            if not (start.isoformat() <= mr.merged_at[:10] <= end.isoformat()):
+                continue
+        elif mr.state != "opened":
             continue
         # The rule is "one task - one MR": the key belongs in the title or the
         # branch; a ticket merely mentioned in the description does not count.
@@ -372,6 +380,10 @@ def _dor_problems(detail: IssueDetail, issue: IssueOutcome, *, full: bool = Fals
     sp = issue.sp_initial if issue.sp_initial is not None else detail.story_points
     if not sp and detail.issuetype != "Epic" and not is_zero_sp_work(detail.labels):
         problems.append("нет оценки")
+    elif (issue.planned and issue.sp_initial is None and detail.story_points
+          and detail.issuetype != "Epic" and not is_zero_sp_work(detail.labels)):
+        # Estimated only after the start: its SP are not in the plan, so the plan looks smaller.
+        problems.append("нет оценки на старте")
     if sp is not None and sp > MAX_SP:
         problems.append(f"оценка {sp:g} SP больше {MAX_SP:g}")
     kinds = [lb for lb in detail.labels if lb in _KIND_LABELS]

@@ -70,7 +70,7 @@ from virtual_dev.infrastructure.db.models import SprintMetricsRow
 _MSK = timezone(timedelta(hours=3))
 
 # Bump when the computation changes: closed sprints get recomputed once.
-METRICS_VERSION = 25
+METRICS_VERSION = 26
 FINAL_AFTER = timedelta(days=1)  # a closed sprint is recounted for a day, then frozen
 
 _REPORT_BUCKETS = (
@@ -329,6 +329,8 @@ class SprintMetricsCollector:
 
         unplanned: list[dict[str, Any]] = []
         mrs: list[MergeRequestInfo] = []
+        # Sources that failed in this run: their tiles go grey instead of showing 0.
+        failed: list[str] = []
         window = self._window(sprint_raw)
         if window is not None:
             start, end = window
@@ -343,6 +345,7 @@ class SprintMetricsCollector:
                     )
                 except Exception:
                     logger.exception("sprint metrics: worklogs failed for {}", sprint.name)
+                    failed.append("worklog")
             if self._gitlab is not None and self._team:
                 try:
                     mrs = await asyncio.to_thread(
@@ -351,6 +354,7 @@ class SprintMetricsCollector:
                     )
                 except Exception:
                     logger.exception("sprint metrics: gitlab failed for {}", sprint.name)
+                    failed.append("gitlab")
             full_end = end
             covered_end = end
             if sprint.state == "active":
@@ -375,6 +379,7 @@ class SprintMetricsCollector:
         process: dict[str, Any] = {}
         try:
             process = await self._process(sprint_raw, sprint, metrics, details, window, mrs if window else [])
+            process["failed_sources"] = failed
         except Exception:
             logger.exception("sprint metrics: process part failed for {}", sprint.name)
 

@@ -23,7 +23,7 @@ import re
 import statistics
 from collections import Counter
 from dataclasses import asdict, dataclass, field
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta, timezone
 from typing import Any
 
 from virtual_dev.application.services.sprint_metrics import (
@@ -72,14 +72,18 @@ def is_bot(login: str) -> bool:
 
 
 # --------------------------------------------------------------- helpers
+_MSK_TZ = timezone(timedelta(hours=3))
+
+
 def working_days_between(a: datetime, b: datetime) -> float:
     """Working days (Mon-Fri, fractional) between two moments."""
     if b <= a:
         return 0.0
-    a = a.astimezone(UTC)
-    b = b.astimezone(UTC)
+    # Days are cut at Moscow midnight: the team's working days are Moscow calendar days.
+    a = a.astimezone(_MSK_TZ)
+    b = b.astimezone(_MSK_TZ)
     total = 0.0
-    day = datetime(a.year, a.month, a.day, tzinfo=UTC)
+    day = datetime(a.year, a.month, a.day, tzinfo=_MSK_TZ)
     while day < b:
         nxt = day + timedelta(days=1)
         if is_working_day(day.date()):

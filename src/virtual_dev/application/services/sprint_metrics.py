@@ -121,6 +121,7 @@ class IssueDetail:
     # DoR: the «Заказчик» field, a Due Date, sections of the description (dod / broken / source_data).
     customer: str = ""
     has_due: bool = False
+    resolution: str = ""  # Jira resolution name (Done, Duplicate, Won't Do, ...)
     dor_text: tuple[str, ...] = ()
 
 

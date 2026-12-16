@@ -55,11 +55,11 @@ PERIOD = {
     "WML-5": _d("WML-5", "alice", project="WML", worklogs=(Worklog("2026-11-25", 1.5, "lead"),)),
 }
 MRS = [
-    MergeRequestInfo("alice", "sd-data-mining/rainbow", 1, "DM-1 fix", "DM-1", "", "2026-11-17T10:00:00Z", "merged", "u1"),
-    MergeRequestInfo("alice", "sd-data-mining/rainbow", 2, "DM-2 add", "b", "", "2026-11-18T10:00:00Z", "merged", "u2"),
-    MergeRequestInfo("bob", "sd-data-mining/rainbow", 3, "quick fix", "hotfix", "", "2026-11-19T10:00:00Z", "merged", "u3"),
+    MergeRequestInfo("alice", "sd-data-mining/rainbow", 1, "DM-1 fix", "DM-1", "", "2026-11-17T10:00:00Z", "merged", "u1", merged_at="2026-11-17T10:00:00Z"),
+    MergeRequestInfo("alice", "sd-data-mining/rainbow", 2, "DM-2 add", "b", "", "2026-11-18T10:00:00Z", "merged", "u2", merged_at="2026-11-18T10:00:00Z"),
+    MergeRequestInfo("bob", "sd-data-mining/rainbow", 3, "quick fix", "hotfix", "", "2026-11-19T10:00:00Z", "merged", "u3", merged_at="2026-11-19T10:00:00Z"),
     MergeRequestInfo("bob", "io/kafka", 4, "DM-9 topic", "x", "", "2026-11-20T10:00:00Z", "opened", "u4"),
-    MergeRequestInfo("bob", "sd-data-mining/rainbow", 5, "old", "x", "", "2026-11-01T10:00:00Z", "merged", "u5"),
+    MergeRequestInfo("bob", "sd-data-mining/rainbow", 5, "old", "x", "", "2026-11-01T10:00:00Z", "merged", "u5", merged_at="2026-11-01T10:00:00Z"),
 ]
 
 

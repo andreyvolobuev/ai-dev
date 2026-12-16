@@ -43,6 +43,8 @@ BUS_LABEL = "dmp-bus"
 TECH_LABEL = "dmp-tech"
 
 PROD_BUG_LABEL = "dm-prod-bug"
+# How the team closes a duplicate or "not a bug" (Dec 2026).
+NOT_A_BUG_RESOLUTIONS = ("Duplicate", "Won't Do", "Cannot Reproduce")
 QA_BUG_LABEL = "dm-qa-bug"
 # Bugs of DM/BOTS that touch a window (created or resolved in it) or are open.
 BUGS_JQL = (
@@ -153,8 +155,8 @@ def bugs(
     open_now: list[dict[str, Any]] = []
     for d in found.values():
         kind = bug_kind(d)
-        if not kind:
-            continue
+        if not kind or d.resolution in NOT_A_BUG_RESOLUTIONS:
+            continue  # closed as a duplicate or "not a bug": neither a bug nor a fix
         row = {
             "key": d.key, "title": d.summary, "url": f"{jira_url}/browse/{d.key}",
             "where": "прод" if kind == "prod" else "QA",
@@ -256,10 +258,13 @@ def burndown_evenness(
         if det is None or det.resolved is None:
             continue
         day = det.resolved.astimezone(MSK).date()
-        while not is_working_day(day) and day <= last:
+        while not is_working_day(day):
             day += timedelta(days=1)
-        day = min(max(day, first), last)
+        day = max(day, first)
+        if day > last and day not in days:
+            days.append(day)  # the sprint is closed on the Monday after its last day, on the daily
         per_day[day] += o.sp_current if o.sp_current is not None else (o.sp_initial or 0.0)
+    days.sort()
     if not planned_sp or not days:
         return {"max_pct": None, "max_day": "", "days": []}
     pcts = {x: round(100.0 * per_day.get(x, 0.0) / planned_sp, 1) for x in days}
