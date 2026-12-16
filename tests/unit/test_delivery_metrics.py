@@ -120,6 +120,17 @@ def test_debt_backlog_at_date() -> None:
     r = debt_backlog(raw, datetime(2026, 11, 22, tzinfo=UTC))
     assert r["tech_open"] == 2 and r["sup_open"] == 0
     assert r["tech_age_median"] == 11.0
+    # Flow over the sprint and support due dates.
+    raw += [
+        {"key": "4", "fields": {"labels": ["dmp-sup"], "created": "2026-11-17T00:00:00.000+0000",
+                                "resolutiondate": None, "duedate": "2026-11-20", "summary": "s4"}},
+        {"key": "5", "fields": {"labels": ["dmp-sup"], "created": "2026-11-17T00:00:00.000+0000",
+                                "resolutiondate": "2026-11-19T10:00:00.000+0000", "duedate": "2026-11-20"}},
+    ]
+    r = debt_backlog(raw, datetime(2026, 11, 22, tzinfo=UTC), datetime(2026, 11, 16, tzinfo=UTC), "j")
+    assert (r["tech_in"], r["tech_out"], r["sup_in"], r["sup_out"]) == (1, 0, 2, 1)
+    assert r["sup_overdue"] == 1 and r["sup_overdue_list"][0]["url"] == "j/browse/4"
+    assert r["sup_in_time_pct"] == 100.0
 
 
 # ------------------------------------------------------------ review: drafts
@@ -291,6 +302,9 @@ def test_flow_times() -> None:
     ))
     r = flow_times([_o("A")], {"A": a}, start=start, end=end, now=datetime(2026, 12, 4, 9, tzinfo=UTC))
     assert r["status_p85"]["In Progress"] == 5.0
+    # Cycle time: first In Progress -> Done; 1 SP is a small issue.
+    assert (r["cycle_p50"], r["cycle_p85"], r["cycle_small_p85"], r["cycle_big_p85"]) == (5.0, 5.0, 5.0, None)
+    assert r["no_return_pct"] == 100.0 and r["wait_pct"] == 0.0
 
 
 def test_fmt_wh_and_not_code_files() -> None:

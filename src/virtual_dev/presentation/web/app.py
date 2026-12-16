@@ -398,7 +398,7 @@ def create_app(container: Container, *, start_scheduler: bool = True) -> FastAPI
         container.session_factory, templates, container.sprint_metrics_collector,
     ))
     app.include_router(build_flow_metrics_router(
-        container.session_factory, container.settings.flow_api_cache_seconds,
+        container.session_factory, container.settings.flow_api_cache_seconds, container.settings.jira_url,
     ))
 
     def _status_block() -> dict[str, object]:

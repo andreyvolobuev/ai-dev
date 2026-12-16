@@ -70,7 +70,7 @@ from virtual_dev.infrastructure.db.models import SprintMetricsRow
 _MSK = timezone(timedelta(hours=3))
 
 # Bump when the computation changes: closed sprints get recomputed once.
-METRICS_VERSION = 27
+METRICS_VERSION = 28
 FINAL_AFTER = timedelta(days=1)  # a closed sprint is recounted for a day, then frozen
 
 _REPORT_BUCKETS = (
@@ -283,7 +283,7 @@ class SprintMetricsCollector:
             self._retro = {}
         try:
             self._debt_raw = await asyncio.to_thread(
-                self._client.raw_search, DEBT_JQL, ["labels", "created", "resolutiondate"],
+                self._client.raw_search, DEBT_JQL, ["labels", "created", "resolutiondate", "duedate", "summary", "assignee"],
             )
         except Exception:
             logger.exception("sprint metrics: tech debt backlog failed")
@@ -443,7 +443,7 @@ class SprintMetricsCollector:
                 logger.exception("sprint metrics: bugs failed for {}", sprint.name)
             at_debt = now if active else end_dt
             if self._debt_raw:
-                out["debt"] = debt_backlog(self._debt_raw, at_debt)
+                out["debt"] = debt_backlog(self._debt_raw, at_debt, start_dt, self._jira_url)
                 ch = challenge_backlog(self._debt_raw, sprint=sprint_raw, sprints=self._team_raw, at=at_debt)
                 if ch is not None:
                     out["challenge"] = ch

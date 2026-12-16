@@ -393,7 +393,7 @@ def test_convention_short_forms_bots_and_start_date() -> None:
     assert (r.comments, r.comments_convention) == (1, 1)  # before 16.11.2026 not judged
 
 
-def test_baseline_is_previous_quarter_median() -> None:
+def test_baseline_is_previous_quarter_natural_limit() -> None:
     from types import SimpleNamespace
 
     from virtual_dev.presentation.web import flow_metrics as fm
@@ -409,8 +409,12 @@ def test_baseline_is_previous_quarter_median() -> None:
     fm.pipeline_row = lambda r, *_: {}
     try:
         b = fm.Baseline(rows, rows[-1])
-        assert b.value("bugs_prod") == 2 and b.norm("bugs_prod") == "до 2"
-        assert b.status(7, "bugs_prod") == 2 and b.status(2, "bugs_prod") == 0
+        # XmR upper limit of Q3: mean 2 + 2.66 x average moving range 1 = 4.7.
+        assert b.value("bugs_prod") == 4.7 and b.norm("bugs_prod") == "до 4.7"
+        assert b.status(7, "bugs_prod") == 2 and b.status(5, "bugs_prod") == 1 and b.status(4, "bugs_prod") == 0
+        # The limit cannot grow from quarter to quarter: the lower of Q2 and Q3.
+        rows2 = [row("26 Q2 S1", 1), row("26 Q2 S2", 1), *rows]
+        assert fm.Baseline(rows2, rows2[-1]).value("bugs_prod") == 1
     finally:
         fm.process_row, fm.pipeline_row = orig, orig_p
 

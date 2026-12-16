@@ -422,22 +422,49 @@ def alert_tasks(raw: list[dict[str, Any]], *, start: datetime, end: datetime, no
             "open_list": sorted(open_rows, key=lambda x: -x["age_days"])}
 
 
-def debt_backlog(raw: list[dict[str, Any]], at: datetime) -> dict[str, Any]:
-    """Open dmp-tech / dmp-sup issues at a moment, and their median age in days."""
+def debt_backlog(raw: list[dict[str, Any]], at: datetime, since: datetime | None = None,
+                 jira_url: str = "") -> dict[str, Any]:
+    """Open dmp-tech / dmp-sup issues at a moment: count, median and P85 age in days.
+
+    With ``since`` (the sprint start) also the flow over [since, at): created (in) and
+    resolved (out), and for support - due dates: overdue now (list) and closed in time.
+    """
     out: dict[str, Any] = {}
     for kind, label in (("tech", TECH_LABEL), ("sup", SUP_LABEL)):
         ages: list[float] = []
+        came = went = in_time = with_due = 0
+        overdue: list[dict[str, Any]] = []
         for issue in raw:
             f = issue.get("fields") or {}
             if label not in (f.get("labels") or []):
                 continue
             created = _parse(f.get("created"))
             resolved = _parse(f.get("resolutiondate"))
+            due = f.get("duedate")
+            if since is not None and created is not None and since <= created < at:
+                came += 1
+            if since is not None and resolved is not None and since <= resolved < at:
+                went += 1
+                if due:
+                    with_due += 1
+                    in_time += resolved.astimezone(MSK).date().isoformat() <= due
             if created is None or created > at or (resolved is not None and resolved <= at):
                 continue
             ages.append((at - created).total_seconds() / 86400)
+            if due and due < at.astimezone(MSK).date().isoformat():
+                who = (f.get("assignee") or {}).get("name") or UNASSIGNED_LOGIN
+                overdue.append({"key": issue.get("key"), "title": f.get("summary") or "", "assignee": who,
+                                "due": due, "url": f"{jira_url}/browse/{issue.get('key')}"})
         out[f"{kind}_open"] = len(ages)
         out[f"{kind}_age_median"] = _median(ages)
+        out[f"{kind}_age_p85"] = _p85(ages)
+        if since is not None:
+            out[f"{kind}_in"] = came
+            out[f"{kind}_out"] = went
+        if kind == "sup":
+            out["sup_overdue"] = len(overdue)
+            out["sup_overdue_list"] = sorted(overdue, key=lambda x: x["due"])
+            out["sup_in_time_pct"] = round(100.0 * in_time / with_due, 1) if with_due else None
     return out
 
 
@@ -488,6 +515,18 @@ def estimate_accuracy(
 
 # ------------------------------------------------------------ flow: time in status, WIP, age
 FLOW_GROUPS = ("In Progress", "Review", "Test")
+WAIT_GROUP = "Ожидание"
+CYCLE_SMALL_SP = 2.0  # cycle time is split into small (up to 2 SP) and big issues
+
+
+def _quantile_or_none(values: list[float], q: float) -> float | None:
+    if not values:
+        return None
+    vs = sorted(values)
+    pos = q * (len(vs) - 1)
+    lo = int(pos)
+    hi = min(lo + 1, len(vs) - 1)
+    return round(vs[lo] + (vs[hi] - vs[lo]) * (pos - lo), 1)
 
 
 def _p85(values: list[float]) -> float | None:
@@ -517,6 +556,12 @@ def flow_times(
     spent: dict[str, list[float]] = {g: [] for g in FLOW_GROUPS}
     people: set[str] = set()
     ages: list[float] = []
+    in_work: list[dict[str, Any]] = []
+    cycle: list[float] = []
+    cycle_small: list[float] = []
+    cycle_big: list[float] = []
+    returned = done_n = 0
+    wait_days = cycle_days = 0.0
     sprint: list[tuple[str, IssueDetail]] = []
     for o in outcomes:
         d = details.get(o.key)
@@ -526,7 +571,18 @@ def flow_times(
         if who != UNASSIGNED_LOGIN:
             people.add(who)
         sprint.append((who, d))
+        began = d.in_progress_at or next(
+            (t for t in (_parse(ts) for ts, _f, to in d.status_changes if group_status(to) in FLOW_GROUPS)
+             if t is not None), None)
         if o.outcome == "done":
+            done_n += 1
+            returned += d.returns > 0
+            if began is not None and d.resolved is not None and d.resolved >= began:
+                # Cycle time (Kanban Guide): first In Progress -> Done, working days.
+                c = _wd_between(began, d.resolved)
+                cycle.append(c)
+                sp = o.sp_current if o.sp_current is not None else o.sp_initial
+                (cycle_small if (sp or 0) <= CYCLE_SMALL_SP else cycle_big).append(c)
             born = d.created or start
             done_at = d.resolved or upto
             marks: list[tuple[datetime, str]] = [(born, status_at(d, born))]
@@ -543,12 +599,18 @@ def flow_times(
             for g, v in per.items():
                 if v > 0:
                     spent[g].append(v)
-        elif group_status(status_at(d, upto)) in FLOW_GROUPS:
-            began = d.in_progress_at or next(
-                (t for t in (_parse(ts) for ts, _f, to in d.status_changes if group_status(to) in FLOW_GROUPS)
-                 if t is not None), None) or d.created
+            # Waiting (Waiting For Response, Blocked) within the cycle: work vs waits.
             if began is not None:
-                ages.append(_wd_between(min(began, upto), upto))
+                wait_days += sum(v for g, v in per.items() if g == WAIT_GROUP)
+                cycle_days += sum(v for g, v in per.items() if g in FLOW_GROUPS or g == WAIT_GROUP)
+        elif group_status(status_at(d, upto)) in FLOW_GROUPS:
+            since = began or d.created
+            if since is not None:
+                age = _wd_between(min(since, upto), upto)
+                ages.append(age)
+                in_work.append({"key": d.key, "title": d.summary, "assignee": who,
+                                "status": group_status(status_at(d, upto)), "age_wd": age,
+                                "sp": o.sp_current if o.sp_current is not None else o.sp_initial})
     daily: list[int] = []
     day = start.astimezone(MSK).date()
     while people and day <= upto.astimezone(MSK).date():
@@ -562,6 +624,14 @@ def flow_times(
         "wip_per_person": round(statistics.mean(daily) / len(people), 1) if daily else None,
         "open_age_median": round(statistics.median(ages), 1) if ages else None,
         "open_age_n": len(ages),
+        "in_work": sorted(in_work, key=lambda x: -x["age_wd"]),
+        "cycle_p50": _quantile_or_none(cycle, 0.5),
+        "cycle_p85": _p85(cycle),
+        "cycle_small_p85": _p85(cycle_small),
+        "cycle_big_p85": _p85(cycle_big),
+        "cycle_n": len(cycle),
+        "no_return_pct": round(100.0 * (done_n - returned) / done_n, 1) if done_n else None,
+        "wait_pct": round(100.0 * wait_days / cycle_days, 1) if cycle_days else None,
     }
 
 

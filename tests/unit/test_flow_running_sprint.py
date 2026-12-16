@@ -27,3 +27,18 @@ def test_no_arrows_on_cumulative_tiles_while_running() -> None:
     assert out[0]["num_before"] is None and "num_before" not in out[1]
     assert "num_before" not in no_arrows_while_running(
         [_row("Планирование", "Выполнение плана спринта S5", 90, "%", "80-100%", 0)], running=False)[0]
+
+
+def test_burndown_closed_plan_and_usual() -> None:
+    from virtual_dev.presentation.web.flow_metrics import burndown
+
+    def row(state: str, days: list[tuple[str, float]], planned: float, scope: list | None = None):
+        ev = {"days": [{"day": d, "sp": sp, "pct": round(100 * sp / planned, 1)} for d, sp in days]}
+        return SimpleNamespace(state=state, process_json={"evenness": ev, "scope": scope or []},
+                               developers_json=[{"assignee": "*", "planned_sp": planned}])
+
+    old = row("closed", [("2026-11-30", 5), ("2026-12-01", 5)], 10)
+    cur = row("closed", [("2026-12-07", 2), ("2026-12-08", 4)], 20, [{"sp": 3, "added_at": "2026-12-08 10:00"}])
+    out = burndown([old, cur], cur)
+    assert out == [{"day": "07.12", "closed": 2.0, "plan": 20.0, "usual": 10.0},
+                   {"day": "08.12", "closed": 6.0, "plan": 23.0, "usual": 20.0}]

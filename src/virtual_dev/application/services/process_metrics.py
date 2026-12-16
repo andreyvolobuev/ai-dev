@@ -343,6 +343,9 @@ def review_from_notes(base: ReviewInfo, discussions: list[dict[str, Any]]) -> Re
     return base
 
 
+MR_BIG_LINES = 400  # a MR bigger than this is hard to review well
+
+
 def review_stats(
     reviews: list[ReviewInfo], *, now: datetime, team: list[str] | None = None,
 ) -> dict[str, Any]:
@@ -363,6 +366,7 @@ def review_stats(
     comments = conv = 0
     cycle: list[float] = []
     rounds: list[float] = []
+    sizes: list[float] = []  # changed lines of merged MRs (without lock files and generated code)
     comments_by: Counter[str] = Counter()
     judged_by: Counter[str] = Counter()
     blocking_by: Counter[str] = Counter()
@@ -403,6 +407,8 @@ def review_stats(
                 # was still a Draft must not make the cycle longer than the merge time.
                 cycle.append(working_days_between(min(max(since, resp), merged), merged))
             rounds.append(float(r.rounds))
+            if r.diff_lines is not None:
+                sizes.append(float(r.diff_lines))
             if r.diff_lines is not None and r.diff_lines > EMPTY_APPROVAL_MIN_LINES:
                 for who in r.approvers:
                     big_approvals += 1
@@ -450,6 +456,9 @@ def review_stats(
         "merge_open": len(merge_all) - len(merge),
         "cycle_p75": _quantile(cycle, 0.75),
         "rounds_p75": _quantile(rounds, 0.75),
+        "size_p50": _quantile(sizes, 0.5),
+        "size_p75": _quantile(sizes, 0.75),
+        "size_big_pct": _pct(sum(1 for x in sizes if x > MR_BIG_LINES), len(sizes)),
         "blocking_pct": _pct(sum(blocking_by.values()), sum(judged_by.values())),
         "empty_approvals_pct": _pct(len(empty), big_approvals),
         "commenters": sum(1 for v in comments_by.values() if v >= COMMENTER_MIN),

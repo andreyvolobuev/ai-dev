@@ -200,14 +200,14 @@ def test_alert_tasks_tile_norm_steps() -> None:
     try:
         def tile(rows: list) -> dict:
             return fm.alert_tasks_tile(rows[-1], fm.Baseline(rows, rows[-1]))
-        # 1. previous quarter's median (2), not the last sprints (9, 11)
+        # 1. previous quarter's natural limit (2 + 2.66 x 1 = 4.7), not the last sprints (9, 11)
         rows = [row("26 Q3 S1", 1), row("26 Q3 S2", 2), row("26 Q3 S3", 3),
                 row("26 Q4 S1", 9), row("26 Q4 S2", 11), row("26 Q4 S3", 5, "active")]
         t = tile(rows)
-        assert t["label"] == "5" and t["norm"] == "норма: до 2" and t["status"] == 2
-        # 2. no data in the previous quarter: median of the last 6 closed sprints
+        assert t["label"] == "5" and t["norm"] == "норма: до 4.7" and t["status"] == 1
+        # 2. no data in the previous quarter: the last 6 closed sprints (5 + 2.66 x 2 = 10.3)
         rows = [row("26 Q3 S1", None), row("26 Q4 S1", 4), row("26 Q4 S2", 6), row("26 Q4 S3", 5, "active")]
-        assert tile(rows)["norm"] == "норма: до 5" and tile(rows)["status"] == 0
+        assert tile(rows)["norm"] == "норма: до 10.3" and tile(rows)["status"] == 0
         # 3. one closed sprint: not above what was open at its end
         rows = [row("26 Q4 S1", 3), row("26 Q4 S2", 5, "active")]
         assert tile(rows)["norm"] == "норма: до 3" and tile(rows)["status"] != 0

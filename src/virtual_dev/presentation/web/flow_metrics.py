@@ -237,8 +237,8 @@ TILE_NAMES: list[tuple[str, str]] = [
     ("Баланс SP", "Баланс, % SP"),
     ("Влёты", "Влёты мимо процесса"),
     ("Задачи в работе без движения", "Простой > 3 дн."),
-    ("Максимум SP", "Макс. закрыто за день"),
-    ("Вылеты", "Вылеты"),
+    ("Закрыто в последние", "Закрыто в конце"),
+    ("Задачи в 3-м спринте", "Третий спринт+"),
     ("Время, списанное", "Время в задачах"),
     ("Задачи спринта не по DoR", "Не по DoR"),
     ("Внешние тикеты", "Внешние без задачи"),
@@ -273,6 +273,7 @@ TILE_NAMES: list[tuple[str, str]] = [
     ("Мерж MR", "Мерж P75"),
     ("MR ждут первого ответа", "Ждут ревью"),
     ("Брошенные MR", "Брошенные MR"),
+    ("Саппорт просрочен", "Саппорт просрочен"),
 ]
 MEDIAN_SPAN_FIELD = "Медиана за"
 TILE_COLORS = {OK: "#73BF69", WATCH: "#FF9830", BAD: "#F2495C", None: "#6e6e6e"}
@@ -362,11 +363,12 @@ TILE_DIRS: list[Direction] = [
     "down", "down", "down", "up", "down", "down", "down",
     "down", "up", "up", "down", "down", "down", "down", "down", "down",
     "up", "down", "down", "down", (80, 100), "down", "down", "down", "down", "down",
-    "down", "down", "down",
+    "down", "down", "down", "down",
 ]
 
 
-def kpi_canvas(rows: list[dict[str, Any]], prev: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+def kpi_canvas(rows: list[dict[str, Any]], prev: list[dict[str, Any]] | None = None,
+               noise: dict[int, float] | None = None) -> dict[str, Any]:
     """Traffic light for Grafana canvas tiles: one flat row, fields ``t<N>_name / _value /
     _arrow / _norm / _status`` per tile N (index in TILE_NAMES). A metric missing this
     sprint gets "-" and status 3 (grey). ``_arrow`` is the trend arrow laid over ``_value``,
@@ -383,6 +385,9 @@ def kpi_canvas(rows: list[dict[str, Any]], prev: list[dict[str, Any]] | None = N
                         f"{k}_dir": GREY})
             continue
         old, new = r["num_before"] if "num_before" in r else before.get(idx), r["num"]
+        # A change smaller than the usual sprint-to-sprint change is noise: no arrow.
+        if old is not None and new is not None and noise and idx in noise and abs(new - old) < noise[idx]:
+            old = None
         out[f"{k}_value"], out[f"{k}_arrow"] = with_arrow(r["value"], _arrow(old, new))
         out[f"{k}_dir"] = toward(TILE_DIRS[idx], old, new)
         out[f"{k}_norm"] = r.get("norm_note") or "норма: " + str(r["norm"]).replace("–", "-")
@@ -624,7 +629,10 @@ def process_row(row: SprintMetricsRow) -> dict[str, Any]:
         "status_test_p85": ((proc.get("flow") or {}).get("status_p85") or {}).get("Test"),
         "wip_per_person": (proc.get("flow") or {}).get("wip_per_person"),
         "open_age_median": (proc.get("flow") or {}).get("open_age_median"),
-        "evenness_pct": (proc.get("evenness") or {}).get("max_pct"),
+        **{k: (proc.get("flow") or {}).get(k) for k in (
+            "cycle_p50", "cycle_p85", "cycle_small_p85", "cycle_big_p85", "no_return_pct", "wait_pct")},
+        **{k: rv.get(k) for k in ("size_p50", "size_p75", "size_big_pct")},
+        "tail_pct": tail_pct(row),
         "bugs_prod": bg.get("prod"),
         "bugs_prod_urgent": bg.get("prod_urgent"),
         "bugs_qa": bg.get("qa"),
@@ -633,6 +641,7 @@ def process_row(row: SprintMetricsRow) -> dict[str, Any]:
         "backlog_depth": (proc.get("backlog") or {}).get("depth"),
         "tech_open": debt.get("tech_open"),
         "sup_open": debt.get("sup_open"),
+        "sup_in_time_pct": debt.get("sup_in_time_pct"),
         "tech_age": debt.get("tech_age_median"),
         "requests_in_time_pct": req.get("in_time_pct"),
         "requests_wh": req.get("first_answer_wh_median"),
@@ -684,16 +693,34 @@ def _quarter(name: str) -> tuple[int, int] | None:
     return (int(m.group(1)), int(m.group(2))) if m else None
 
 
-class Baseline:
-    """«Not above usual» norms: the median of the previous quarter's closed sprints.
+def moving_range(values: list[float]) -> float | None:
+    """Average moving range (XmR): the usual change from one sprint to the next."""
+    vs = [v for v in values if v is not None]
+    if len(vs) < 2:
+        return None
+    return statistics.mean(abs(b - a) for a, b in zip(vs, vs[1:], strict=False))
 
-    Fixed for the whole quarter, so the norm does not slide down together with the
-    metric. A series the previous quarter lacks falls back to the last 6 closed sprints.
+
+XMR_K = 2.66  # Wheeler: upper natural process limit = mean + 2.66 x average moving range
+
+
+class Baseline:
+    """«Not above usual» norms: the upper natural process limit (XmR) of the previous
+    quarter's closed sprints: above it something has changed, below it is the usual noise.
+
+    Fixed for the whole quarter; it cannot grow from quarter to quarter (a bad quarter
+    must not loosen the next one's norm): the lower of the two previous quarters' limits.
+    A series the previous quarter lacks falls back to the last 6 closed sprints.
     """
 
     def __init__(self, rows: list[SprintMetricsRow], cur: SprintMetricsRow | None) -> None:
         q = _quarter(cur.name) if cur is not None else None
-        prev = None if q is None else ((q[0], q[1] - 1) if q[1] > 1 else (q[0] - 1, 4))
+
+        def back(qq: tuple[int, int]) -> tuple[int, int]:
+            return (qq[0], qq[1] - 1) if qq[1] > 1 else (qq[0] - 1, 4)
+
+        prev = None if q is None else back(q)
+        prev2 = None if prev is None else back(prev)
         closed = [r for r in rows if r.state == "closed" and r is not cur]
         if cur is not None and cur in rows:
             closed = [r for r in closed if rows.index(r) < rows.index(cur)]
@@ -702,23 +729,31 @@ class Baseline:
             return {**pipeline_row(r), **process_row(r)}
 
         self.quarter = [both(r) for r in closed if prev is not None and _quarter(r.name) == prev]
-        self.label = f"медиана Q{prev[1]}" if prev else ""
+        self.quarter2 = [both(r) for r in closed if prev2 is not None and _quarter(r.name) == prev2]
+        self.label = f"Q{prev[1]}" if prev else ""
         self.recent = [both(r) for r in closed[-HISTORY:]]
 
+    @staticmethod
+    def _limit(data: list[dict[str, Any]], key: str) -> float | None:
+        vals = [v for v in (_num(x.get(key)) for x in data) if v is not None]
+        if not vals:
+            return None
+        mr = moving_range(vals) or 0.0
+        return round(statistics.mean(vals) + XMR_K * mr, 1)
+
     def _pick(self, key: str) -> tuple[float | None, str]:
-        for data, label in ((self.quarter, self.label), (self.recent, "медиана 6 спр.")):
-            vals = [v for v in (_num(x.get(key)) for x in data) if v is not None]
-            if vals:
-                return _median(vals), label
-        return None, ""
+        lim = self._limit(self.quarter, key)
+        if lim is not None:
+            older = self._limit(self.quarter2, key)
+            return (min(lim, older) if older is not None else lim), self.label
+        return self._limit(self.recent, key), "6 спр."
 
     def value(self, key: str) -> float | None:
         return self._pick(key)[0]
 
     def norm(self, key: str, share: float = 1.0) -> str:
         """``share`` < 1: a whole-sprint counter in a running sprint, the norm is pro-rated."""
-        u, label = self._pick(key)
-        # The base (previous quarter's median) is in the tooltip: on the tile it wraps the line.
+        u, _label = self._pick(key)
         if u is None:
             return "не выше обычного"
         return f"до {u:g}" if share >= 1 else f"до {round(u * share, 1):g} к сегодня"
@@ -728,15 +763,33 @@ class Baseline:
         if _num(v) is None or u is None:
             return None
         u *= share
-        return _status(v, lambda x: x <= u, lambda x: x <= u * 1.5 + 1)
+        return _status(v, lambda x: x <= u, lambda x: x <= u * 1.25)
 
 
 # Tiles that pile up towards the end of the sprint: while it runs, their value is a part
 # of the sprint and comparing it with the previous sprint's total is meaningless, so no arrow.
 CUMULATIVE_TILES = (
     "Выполнение плана спринта", "Выполнение аналитики", "Выполнение QA", "Цели спринта", "Вылеты",
-    "Баги на проде", "Влёты", "Максимум SP", "MR без задачи",
+    "Баги на проде", "Влёты", "Закрыто в последние", "MR без задачи",
 )
+
+
+CARRY_LIMIT_SPRINTS = 3  # «правило двух переносов»: the third sprint is a violation
+TAIL_DAYS = 2  # last working days of the sprint for «Закрыто в последние 2 дня»
+TAIL_NORM_PCT = 30.0  # an even close gives ~20% (2 of 10 days), plus the closing Monday
+TAIL_WATCH_PCT = 45.0
+
+
+def tail_pct(row: SprintMetricsRow) -> float | None:
+    """SP closed in the sprint's last TAIL_DAYS working days and on its closing day, % of the plan."""
+    ev = (row.process_json or {}).get("evenness") or {}
+    days = ev.get("days") or []
+    if not days or row.end_at is None:
+        return None
+    end = row.end_at.date().isoformat()
+    inside = [d for d in days if d["day"] <= end]
+    tail = inside[-TAIL_DAYS:] + [d for d in days if d["day"] > end]
+    return round(sum(d["pct"] for d in tail), 1)
 
 
 def elapsed_share(cur: SprintMetricsRow, today: date | None = None) -> float:
@@ -863,25 +916,21 @@ def sprint_kpi(rows: list[SprintMetricsRow], cur: SprintMetricsRow) -> list[dict
     out.append(_row("Ведение спринта", "Задачи в работе без движения > 3 раб. дн.", stale_n,
                     "шт", "0", _status(stale_n, lambda x: x == 0, lambda x: x <= 3),
                     "In Progress / In Review / Testing без смены статуса и списания времени. Список внизу"))
-    ev = proc.get("evenness") or {}
-    if ev.get("max_pct") is not None:
-        day = ev.get("max_day") or ""
-        out.append(_row("Ведение спринта", "Максимум SP, закрытых за один день", ev.get("max_pct"), "%",
-                        "до 10%", _status(ev.get("max_pct"), lambda x: x <= 10, lambda x: x <= 20),
-                        f"От SP плана на старте. Пик {day[8:10]}.{day[5:7]}; дней выше 10%: "
-                        f"{ev.get('over_norm_days')}. Высокий пик = закрываем пачкой в конце" if day else
-                        "Пока ничего не закрыто"))
-    pp = proc.get("punted")
-    if pp is not None:
-        v = _pct(pp.get("sp"), t.get("planned_sp"))
-        parts = ", ".join(f"{x['status']} {x['sp']:g} SP" for x in pp.get("by_status") or []) or "нет"
-        row = _row("Ведение спринта", f"Вылеты из спринта {_short(cur.name)}", v, "%", "до 20%",
-                   None if running else _status(v, lambda x: x <= 20, lambda x: x <= 35),
-                   (f"Спринт идёт: {left}сейчас не закрыто из плана " if running else "Были в плане, не закрылись: ")
-                   + f"{pp.get('count')} задач, {pp.get('sp')} SP. Статус: {parts}")
+    tail = tail_pct(cur)
+    if tail is not None:
+        row = _row("Ведение спринта", "Закрыто в последние 2 дня", tail, "%", f"до {TAIL_NORM_PCT:g}%",
+                   None if running else _status(tail, lambda x: x <= TAIL_NORM_PCT, lambda x: x <= TAIL_WATCH_PCT),
+                   "SP, закрытые в последние 2 рабочих дня спринта и в день его закрытия, от SP плана на старте. "
+                   "При ровном закрытии это около 20%; много - закрываем пачкой в конце. График сгорания - "
+                   "на вкладке «Ведение спринта»")
         if running:
             row["status_text"] = "идёт"
         out.append(row)
+    third = [i for i in cur.issues_json or [] if (i.get("sprints_count") or 0) >= CARRY_LIMIT_SPRINTS
+             and i.get("outcome") != "removed"]
+    out.append(_row("Ведение спринта", "Задачи в 3-м спринте и дольше", len(third), "шт", "0", _zero(len(third)),
+                    "Задачи спринта, которые переносятся уже третий спринт подряд и больше. По правилам после "
+                    "двух переносов оценка обнуляется и задача уходит в DM. TODO. Список внизу"))
     est = proc.get("estimate") or {}
     if est.get("closed"):
         # Fact = hours logged / 6: with time not fully logged the estimate looks too big.
@@ -1068,9 +1117,26 @@ def sprint_kpi(rows: list[SprintMetricsRow], cur: SprintMetricsRow) -> list[dict
     debt = proc.get("debt") or {}
     if debt:
         for kind, title in (("tech", "Открытый техдолг (dmp-tech)"), ("sup", "Открытый саппорт (dmp-sup)")):
-            out.append(_row("Бэклог", title, debt.get(f"{kind}_open"), "шт", usual_norm(f"{kind}_open"),
-                            not_above_usual(debt.get(f"{kind}_open"), f"{kind}_open"),
-                            f"Обычно {usual(f'{kind}_open')}. Медианный возраст {debt.get(f'{kind}_age_median')} дн."))
+            came, went = debt.get(f"{kind}_in"), debt.get(f"{kind}_out")
+            if came is None:  # computed before the flow was kept
+                status, norm = not_above_usual(debt.get(f"{kind}_open"), f"{kind}_open"), usual_norm(f"{kind}_open")
+            else:
+                # A stock is not managed inside a sprint: what matters is whether it grows.
+                status = OK if went >= came else (WATCH if went >= came / 2 else BAD)
+                norm = "закрыто не меньше, чем пришло"
+            row = _row("Бэклог", title, debt.get(f"{kind}_open"), "шт", norm, status,
+                       (f"За спринт пришло {came}, закрыто {went}. " if came is not None else "")
+                       + f"Возраст открытых: медиана {debt.get(f'{kind}_age_median')}, "
+                       f"P85 {debt.get(f'{kind}_age_p85')} дн.")
+            if came is not None:
+                row["norm_note"] = f"пришло {came}, закрыто {went}"
+            out.append(row)
+        if debt.get("sup_overdue") is not None:
+            row = _row("Бэклог", "Саппорт просрочен", debt.get("sup_overdue"), "шт", "0", _zero(debt.get("sup_overdue")),
+                       "Открытые dmp-sup с Due Date в прошлом: срок - обещание заказчику, как ответ за 4 часа. "
+                       f"Закрыто в срок за спринт: {debt.get('sup_in_time_pct') if debt.get('sup_in_time_pct') is not None else '-'}%. "
+                       "Список внизу")
+            out.append(row)
     # -- pace of the running sprint and open prod bugs -----------------------
     out.append(_row("Ведение спринта", "Темп спринта", pace_pct(cur, t), "%", "от 90%",
                     _status(pace_pct(cur, t), lambda x: x >= 90, lambda x: x >= 70),
@@ -1156,8 +1222,18 @@ TREND_SERIES: list[tuple[str, str, str, str, str]] = [
     ("Время в статусах", "Review, P85", "t", "status_review_p85", "дн."),
     ("Время в статусах", "Test, P85", "t", "status_test_p85", "дн."),
     ("WIP", "В работе на человека", "t", "wip_per_person", "задач"),
-    ("Возраст задач", "Незакрытые, медиана", "t", "open_age_median", "дн."),
-    ("Равномерность", "Пик дня", "t", "evenness_pct", "%"),
+    ("Возраст задач", "В работе, медиана", "t", "open_age_median", "дн."),
+    # Kanban Guide cycle time: first In Progress -> Done, issues closed in the sprint.
+    ("Время цикла", "P50", "t", "cycle_p50", "дн."),
+    ("Время цикла", "P85", "t", "cycle_p85", "дн."),
+    ("Время цикла", "До 2 SP, P85", "t", "cycle_small_p85", "дн."),
+    ("Время цикла", "Больше 2 SP, P85", "t", "cycle_big_p85", "дн."),
+    ("Возвраты и ожидание", "Закрыто без возвратов", "t", "no_return_pct", "%"),
+    ("Возвраты и ожидание", "Ожидание в цикле", "t", "wait_pct", "%"),
+    ("Размер MR", "P50", "t", "size_p50", "строк"),
+    ("Размер MR", "P75", "t", "size_p75", "строк"),
+    ("Размер MR", "Больше 400 строк", "t", "size_big_pct", "%"),
+    ("Равномерность", "Последние 2 дня", "t", "tail_pct", "%"),
     ("Баги", "На проде", "t", "bugs_prod", "шт"),
     ("Баги", "Из них Blocker/Critical", "t", "bugs_prod_urgent", "шт"),
     ("Баги", "Нашёл QA", "t", "bugs_qa", "шт"),
@@ -1165,6 +1241,7 @@ TREND_SERIES: list[tuple[str, str, str, str, str]] = [
     ("Глубина бэклога", "Глубина", "t", "backlog_depth", "спр."),
     ("Техдолг и саппорт", "Техдолг", "t", "tech_open", "шт"),
     ("Техдолг и саппорт", "Саппорт", "t", "sup_open", "шт"),
+    ("Техдолг и саппорт", "Саппорт в срок", "t", "sup_in_time_pct", "%"),
     ("Обращения", "Взяты в срок", "t", "requests_in_time_pct", "%"),
     ("Обращения: ответ", "Медиана", "t", "requests_wh", "ч"),
     ("Оценка", "Точно оценено", "t", "estimate_accurate_pct", "%"),
@@ -1249,7 +1326,7 @@ MEDIAN_RULES: dict[str, tuple[str, Rule | None]] = {
     "punted_review_sp": ("до 5%", _share("punted_review_sp", ["planned_sp"], 5, 10)),
     "punted_test_sp": ("до 5%", _share("punted_test_sp", ["planned_sp"], 5, 10)),
     "punted_waiting_sp": ("до 5%", _share("punted_waiting_sp", ["planned_sp"], 5, 10)),
-    "evenness_pct": ("до 10%", _range(lambda x: x <= 10, lambda x: x <= 20)),
+    "tail_pct": (f"до {TAIL_NORM_PCT:g}%", _range(lambda x: x <= TAIL_NORM_PCT, lambda x: x <= TAIL_WATCH_PCT)),
     "bugs_prod": ("", None),
     "bugs_prod_urgent": ("0", _range(lambda x: x == 0, lambda x: x <= 1)),
     "bugs_fix_wd": ("до 5 дн.", _range(lambda x: x <= 5, lambda x: x <= 10)),
@@ -1305,16 +1382,18 @@ MEDIAN_DIRS: dict[str, Direction] = {
     "retro_new": "up", "retro_carried": "down", "retro_prev_closed_pct": "up",
     "bus_pct": (40, 60), "tech_pct": (10, 30), "sup_pct": (20, 40), "goal_pct": "up",
     "punted_todo_sp": "down", "punted_progress_sp": "down", "punted_review_sp": "down",
-    "punted_test_sp": "down", "punted_waiting_sp": "down", "evenness_pct": "down", "bugs_prod": "down",
+    "punted_test_sp": "down", "punted_waiting_sp": "down", "tail_pct": "down", "bugs_prod": "down",
     "bugs_prod_urgent": "down", "bugs_fix_wd": "down", "backlog_depth": (1, 3),
-    "tech_open": "down", "sup_open": "down", "requests_in_time_pct": "up", "requests_wh": "down",
+    "tech_open": "down", "sup_open": "down", "sup_in_time_pct": "up", "requests_in_time_pct": "up", "requests_wh": "down",
     "estimate_accurate_pct": "up", "poker_big_spread": "down",
     "alerts_per_week": "down", "alerts_no_status": "down", "alerts_in_time_pct": "up",
     "alerts_not_taken": "down", "alerts_hanging": "down", "krus_open": "down",
     "alert_tasks_created": "down", "alert_tasks_closed": "up", "alert_tasks_open": "down",
     "added_sp_pct": "down", "added_done_pct": "up", "unplanned_pct": "down", "other_pct": "down", "status_ip_p85": "down",
     "status_review_p85": "down", "status_test_p85": "down", "wip_per_person": "down",
-    "open_age_median": "down",
+    "open_age_median": "down", "cycle_p50": "down", "cycle_p85": "down", "cycle_small_p85": "down",
+    "cycle_big_p85": "down", "no_return_pct": "up", "wait_pct": "down", "size_p50": "down", "size_p75": "down",
+    "size_big_pct": "down",
 }
 
 
@@ -1352,6 +1431,9 @@ def median_tiles(pipe: list[dict[str, Any]], proc: list[dict[str, Any]],
         tail = [_num(d.get(key)) for d in data]
         recent = _median([v for v in tail[-3:] if v is not None]) if len(tail) >= 6 else None
         before = _median([v for v in tail[-6:-3] if v is not None]) if len(tail) >= 6 else None
+        mr = moving_range(vals)
+        if recent is not None and before is not None and mr is not None and abs(recent - before) < mr:
+            recent = before = None  # within the usual spread: no arrow
         norm, rule = MEDIAN_RULES.get(key, ("", None))
         status = rule(m, med, (recent, before)) if rule is not None and m is not None else None
         if key in QUARTER_KEYS and base is not None:
@@ -1366,6 +1448,35 @@ def median_tiles(pipe: list[dict[str, Any]], proc: list[dict[str, Any]],
             "norm": _norm_line(norm, MEDIAN_CONTEXT[key](med) if key in MEDIAN_CONTEXT else None),
             "status": GREY if status is None else status,
         })
+    return out
+
+
+def burndown(rows: list[SprintMetricsRow], cur: SprintMetricsRow) -> list[dict[str, Any]]:
+    """Burn-up of a sprint by working day: SP closed so far, the plan with what came in,
+    and how the HISTORY closed sprints before it usually went (median % of the plan
+    closed by the same working day, in this sprint's SP)."""
+    def cumulative(row: SprintMetricsRow) -> list[float]:
+        acc, out = 0.0, []
+        for d in ((row.process_json or {}).get("evenness") or {}).get("days") or []:
+            acc += d.get("pct") or 0.0
+            out.append(acc)
+        return out
+
+    days = ((cur.process_json or {}).get("evenness") or {}).get("days") or []
+    planned = _num(_team(cur).get("planned_sp")) or 0.0
+    idx = rows.index(cur)
+    past = [cumulative(r) for r in [r for r in rows[:idx] if r.state == "closed"][-HISTORY:]]
+    scope = (cur.process_json or {}).get("scope") or []
+    today = date.today().isoformat()
+    out, closed, plan = [], 0.0, planned
+    for i, d in enumerate(days):
+        if cur.state == "active" and d["day"] > today:
+            break
+        closed += d.get("sp") or 0.0
+        plan = planned + sum(_num(x.get("sp")) or 0.0 for x in scope if (x.get("added_at") or "")[:10] <= d["day"])
+        usual = _median([c[i] for c in past if len(c) > i])
+        out.append({"day": f"{d['day'][8:10]}.{d['day'][5:7]}", "closed": round(closed, 1), "plan": round(plan, 1),
+                    "usual": round(usual * planned / 100, 1) if usual is not None else None})
     return out
 
 
@@ -1416,7 +1527,8 @@ class AnswerCache:
         return inner
 
 
-def build_router(factory: async_sessionmaker[AsyncSession], cache_seconds: float = 0) -> APIRouter:
+def build_router(factory: async_sessionmaker[AsyncSession], cache_seconds: float = 0,
+                 jira_url: str = "") -> APIRouter:
     router = APIRouter()
     cached = AnswerCache(cache_seconds).wrap
 
@@ -1462,7 +1574,22 @@ def build_router(factory: async_sessionmaker[AsyncSession], cache_seconds: float
             return []
         idx = rows.index(cur)
         prev = next((r for r in reversed(rows[:idx]) if r.state == "closed"), None)
-        return [kpi_canvas(sprint_kpi(rows, cur), sprint_kpi(rows, prev) if prev is not None else None)]
+        history = [r for r in rows[:idx] if r.state == "closed"][-HISTORY - 1:]
+        series: dict[int, list[float]] = {}
+        for r in history:
+            for x in sprint_kpi(rows, r):
+                i = tile_index(x["metric"])
+                if i is not None and x["num"] is not None:
+                    series.setdefault(i, []).append(x["num"])
+        noise = {i: m for i, v in series.items() if (m := moving_range(v)) is not None}
+        return [kpi_canvas(sprint_kpi(rows, cur), sprint_kpi(rows, prev) if prev is not None else None, noise)]
+
+    @router.get("/api/flow/burndown")
+    @cached
+    async def burndown_api(sprint: str = "current") -> list[dict[str, Any]]:
+        rows = await rows_sorted()
+        cur = pick(rows, sprint)
+        return burndown(rows, cur) if cur is not None else []
 
     @router.get("/api/flow/updated")
     @cached
@@ -1529,6 +1656,7 @@ def build_router(factory: async_sessionmaker[AsyncSession], cache_seconds: float
         proc = cur.process_json or {}
         rl = (proc.get("review") or {}).get("lists") or {}
         unplanned = cur.unplanned_json or []
+        debt_list = (proc.get("debt") or {}).get("sup_overdue_list") or []
         sources: dict[str, list[dict[str, Any]]] = {
             "scope": [s for s in proc.get("scope") or [] if not s.get("ok")],
             "stale": proc.get("stale") or [],
@@ -1566,6 +1694,16 @@ def build_router(factory: async_sessionmaker[AsyncSession], cache_seconds: float
             "construction_no_task": (proc.get("alerts") or {}).get("construction_no_task_list") or [],
             "retro_open": (proc.get("retro") or {}).get("open_list") or [],
             "mr_hygiene": proc.get("mr_hygiene") or [],
+            "in_work": [{**x, "url": f"{jira_url}/browse/{x['key']}"}
+                        for x in (proc.get("flow") or {}).get("in_work") or []],
+            "sup_overdue": debt_list,
+            "third_sprint": [
+                {"key": i.get("key"), "title": i.get("summary"), "assignee": i.get("assignee"),
+                 "status": i.get("status"), "sprints": i.get("sprints_count"), "sp": i.get("sp_initial"),
+                 "url": f"{jira_url}/browse/{i.get('key')}"}
+                for i in sorted(cur.issues_json or [], key=lambda x: -(x.get("sprints_count") or 0))
+                if (i.get("sprints_count") or 0) >= CARRY_LIMIT_SPRINTS and i.get("outcome") != "removed"
+            ],
         }
         if kind not in sources:
             raise HTTPException(status_code=400, detail=f"kind: {', '.join(sources)}")
