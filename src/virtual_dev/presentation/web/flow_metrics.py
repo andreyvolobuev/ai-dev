@@ -412,9 +412,13 @@ def kpi_canvas(rows: list[dict[str, Any]], prev: list[dict[str, Any]] | None = N
         # A change smaller than the usual sprint-to-sprint change is noise: no arrow.
         if old is not None and new is not None and noise and idx in noise and abs(new - old) < noise[idx]:
             old = None
-        out[f"{k}_value"], out[f"{k}_arrow"] = with_arrow(r["value"], _arrow(old, new))
+        # «было N» in the norm line instead of an arrow over the number (audit V10): a small
+        # black or white arrow on a coloured tile did not read, and its meaning needed the article.
+        out[f"{k}_value"], out[f"{k}_arrow"] = r["value"], NBSP
         out[f"{k}_dir"] = toward(TILE_DIRS[idx], old, new)
-        out[f"{k}_norm"] = r.get("norm_note") or "норма: " + str(r["norm"]).replace("–", "-")
+        norm = r.get("norm_note") or "норма: " + str(r["norm"]).replace("–", "-")
+        out[f"{k}_norm"] = (f"было {_fmt(old, r.get('unit', ''))}, {norm}"
+                            if old is not None and new is not None and old != new else norm)
         out[f"{k}_status"] = r["status"] if r["status"] is not None else 3
     return out
 
@@ -563,6 +567,9 @@ def pipeline_row(row: SprintMetricsRow, typical_sp: float | None = None) -> dict
         "done_planned_count": t.get("done_planned_count"),
         # In SP, not tasks: tasks differ in size, a story point does not.
         "done_planned_sp": t.get("done_planned_sp"),
+        # Closed beyond the plan (what came in mid-sprint): stacked over «из плана» on the chart.
+        "done_added_sp": (round((t.get("done_sp") or 0) - (t.get("done_planned_sp") or 0), 1)
+                          if t.get("done_sp") is not None else None),
         "commitment_pct": _pct(t.get("done_planned_sp"), t.get("planned_sp")),
         "added_count": t.get("added_count"),
         "scope_violations": sum(1 for s in scope if not s.get("ok")),
@@ -1627,6 +1634,24 @@ def build_router(factory: async_sessionmaker[AsyncSession], cache_seconds: float
                     series.setdefault(i, []).append(x["num"])
         noise = {i: m for i, v in series.items() if (m := moving_range(v)) is not None}
         return [kpi_canvas(sprint_kpi(rows, cur), sprint_kpi(rows, prev) if prev is not None else None, noise)]
+
+    @router.get("/api/flow/grid")
+    @cached
+    async def grid(n: int = 12) -> list[dict[str, Any]]:
+        """Status of every Сводка tile in each of the last n sprints (audit V5): a «tile x
+        sprint» grid shows what burns every sprint and what burnt once. 0/1/2 = норма /
+        внимание / плохо, 3 = нет данных; ``time`` = sprint start for a status history panel."""
+        rows = await rows_sorted()
+        out = []
+        for r in rows[-n:]:
+            by = {tile_index(x["metric"]): x for x in sprint_kpi(rows, r)}
+            rec: dict[str, Any] = {"time": int(r.start_at.timestamp() * 1000) if r.start_at else None,
+                                   "sprint": _chart_label(r)}
+            for i, (_p, short) in enumerate(TILE_NAMES):
+                x = by.get(i)
+                rec[short] = GREY if x is None or x["status"] is None else x["status"]
+            out.append(rec)
+        return out
 
     @router.get("/api/flow/burndown")
     @cached
