@@ -20,7 +20,7 @@ import re
 import statistics
 import time
 from collections.abc import Awaitable, Callable
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta, timezone
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Query
@@ -34,6 +34,7 @@ from virtual_dev.infrastructure.db.models import SprintMetricsRow
 
 HOURS_PER_SP = 6.0
 HISTORY = 6  # closed sprints that make a "usual" value
+STALE_DATA_HOURS = 2  # «Данные на» warns when the last collection is older
 PERCENTILE_MIN_N = 5  # fewer items: a percentile tile is grey
 VISIBLE_OK_PCT = 80  # «Время в задачах» norm: below it, hours-based metrics are not trusted
 
@@ -83,6 +84,18 @@ STATUS_TEXT = {OK: "норма", WATCH: "внимание", BAD: "плохо", N
 # ------------------------------------------------------------------ helpers
 def _short(name: str) -> str:
     return name.split(" (", 1)[0]
+
+
+def of_total(row: dict[str, Any], total: Any) -> dict[str, Any]:
+    """«58 из 120» instead of a bare count: the scale is visible (the number stays in ``num``)."""
+    if row["num"] is not None and _num(total):
+        row["value"] = f"{row['value']} из {_num(total):g}"
+    return row
+
+
+def _chart_label(row: SprintMetricsRow) -> str:
+    """Sprint label on the trend charts: the running sprint is marked, its value is not final."""
+    return f"{_short(row.name)} (идёт)" if row.state == "active" else _short(row.name)
 
 
 def _team(row: SprintMetricsRow) -> dict[str, Any]:
@@ -532,7 +545,7 @@ def pipeline_row(row: SprintMetricsRow, typical_sp: float | None = None) -> dict
     scope = (row.process_json or {}).get("scope") or []
     return {
         "sprint_id": row.sprint_id,
-        "sprint": _short(row.name),
+        "sprint": _chart_label(row),
         "state": row.state,
         "planned_count": t.get("planned_count"),
         "done_count": t.get("done_count"),
@@ -658,7 +671,7 @@ def process_row(row: SprintMetricsRow) -> dict[str, Any]:
         "alert_tasks_closed": (proc.get("alert_tasks") or {}).get("closed"),
         "alert_tasks_open": (proc.get("alert_tasks") or {}).get("open"),
         "construction_no_task": alerts.get("construction_no_task"),
-        "sprint": _short(row.name),
+        "sprint": _chart_label(row),
         "state": row.state,
         "first_response_p75": rv.get("first_response_p75"),
         "merge_p75": rv.get("merge_p75"),
@@ -961,11 +974,13 @@ def sprint_kpi(rows: list[SprintMetricsRow], cur: SprintMetricsRow) -> list[dict
         row["norm_note"] = "нет данных об отпусках"
     out.append(row)
     # -- grooming ---------------------------------------------------------
-    out.append(_row("Планирование", "Задачи спринта не по DoR", t.get("dor_violations"), "шт", "0",
+    sprint_tasks = (t.get("planned_count") or 0) + (t.get("added_count") or 0)
+    out.append(of_total(_row("Планирование", "Задачи спринта не по DoR", t.get("dor_violations"), "шт", "0",
                     _status(t.get("dor_violations"), lambda x: x == 0, lambda x: x <= 5),
                     ("Как колонка DoR структуры 925: ровно один dmp-*, оценка до 6 SP, DoD в описании, у ошибки «Что сломалось», "
                      "у dm-data «Источник» и «Данные», у dmp-sup срок (кроме dm-alert); у DM ещё эпик, компонент и заказчик. "
-                     "Полный DoR - со спринтов от 14.12.2026, раньше только оценка, dmp-*, эпик и компонент. Список внизу")))
+                     "Полный DoR - со спринтов от 14.12.2026, раньше только оценка, dmp-*, эпик и компонент. Список внизу")),
+                             sprint_tasks))
     if "external" in proc:
         v = len(proc.get("external") or [])
         out.append(_row("Груминг", "Внешние тикеты без задачи в DM", v, "шт", "0", _zero(v),
@@ -992,10 +1007,11 @@ def sprint_kpi(rows: list[SprintMetricsRow], cur: SprintMetricsRow) -> list[dict
                     f"P50 {rv.get('merge_p50')}, P90 {rv.get('merge_p90')} раб. дн."
                     + n_note(rv.get("merge_n"), rv.get("merge_open"), "открыты")))
     if rv.get("waiting_count") is not None:
-        out.append(_row("Код-ревью", "MR ждут первого ответа ревьюера дольше 1 раб. дн.", rv.get("waiting_count"),
+        n_open = len(((rv.get("lists") or {}).get("open")) or [])
+        out.append(of_total(_row("Код-ревью", "MR ждут первого ответа ревьюера дольше 1 раб. дн.", rv.get("waiting_count"),
                         "шт", "0", _zero(rv.get("waiting_count")),
                         "Открытые MR не в Draft без комментария или апрува ревьюера дольше рабочего дня. "
-                        "Список - в таблице «MR ждут ответа» внизу"))
+                        "Список - в таблице «MR ждут ответа» внизу"), n_open))
     out.append(_row("Код-ревью", "MR дольше 4 раб. дн. от создания до мержа", rv.get("over4_count"), "шт", "0",
                     _zero(rv.get("over4_count")), "Включая ещё открытые старше 4 дней. Список внизу"))
     out.append(_row("Код-ревью", "MR смержены меньше чем с 2 апрувами", rv.get("no_review_pct"), "%", "до 10%",
@@ -1607,8 +1623,18 @@ def build_router(factory: async_sessionmaker[AsyncSession], cache_seconds: float
                     pass
         if not times:
             return [{"text": "нет данных"}]
-        at = max(times).astimezone(timezone(timedelta(hours=3)))
-        return [{"text": at.strftime("%d.%m %H:%M МСК")}]
+        last = max(times)
+        at = last.astimezone(timezone(timedelta(hours=3)))
+        text = at.strftime("%d.%m %H:%M МСК")
+        # A header that only shows a time looks fine when the data is stale or a source failed.
+        warn = []
+        if datetime.now(UTC) - last > timedelta(hours=STALE_DATA_HOURS):
+            warn.append("устарели")
+        active = next((r for r in rows if r.state == "active"), None)
+        failed = ((active.process_json or {}).get("failed_sources") or []) if active else []
+        if failed:
+            warn.append("нет данных " + ", ".join(SOURCE_NAMES.get(f, f) for f in failed))
+        return [{"text": f"⚠ {text}: {'; '.join(warn)}" if warn else text}]
 
     @router.get("/api/flow/pipeline")
     @cached

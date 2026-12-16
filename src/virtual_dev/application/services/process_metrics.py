@@ -31,7 +31,6 @@ from virtual_dev.application.services.sprint_metrics import (
     UNASSIGNED_LOGIN,
     IssueDetail,
     IssueOutcome,
-    tool_of,
 )
 from virtual_dev.application.services.work_calendar import is_working_day
 
@@ -191,15 +190,6 @@ def scope_changes(
             "reasons": ", ".join(reasons),
         })
     return out
-
-
-def unassigned_in_sprint(outcomes: list[IssueOutcome], jira_url: str) -> list[dict[str, Any]]:
-    return [
-        {"key": o.key, "title": o.summary, "url": f"{jira_url}/browse/{o.key}",
-         "status": o.status, "sp": o.sp_initial}
-        for o in outcomes
-        if o.assignee == UNASSIGNED_LOGIN and o.outcome in ("not_done", "done")
-    ]
 
 
 def stale_issues(
@@ -491,43 +481,6 @@ def review_stats(
 
 
 # --------------------------------------------------------------- grooming
-def reserve_by_tool(
-    details: dict[str, IssueDetail],
-    *,
-    capacity_people: dict[str, float],
-    sp_per_person: float,
-    exclude_sprint_names: tuple[str, ...] = ("Bin",),
-    active_sprint_ids: set[int] | None = None,
-) -> list[dict[str, Any]]:
-    """Estimated, takeable issues outside the running sprint, per tool."""
-    active = active_sprint_ids or set()
-    sp: Counter[str] = Counter()
-    cnt: Counter[str] = Counter()
-    for d in details.values():
-        if not d.story_points or d.story_points <= 0:
-            continue
-        if any(n in exclude_sprint_names for n in d.sprint_names):
-            continue
-        if active & set(d.sprint_ids):
-            continue
-        tool = tool_of(d) or "Без инструмента"
-        sp[tool] += d.story_points
-        cnt[tool] += 1
-    rows = []
-    for tool in [*capacity_people.keys(), *(t for t in sp if t not in capacity_people)]:
-        people = capacity_people.get(tool)
-        need = people * sp_per_person if people else None
-        rows.append({
-            "tool": tool,
-            "reserve_sp": round(sp.get(tool, 0.0), 1),
-            "tasks": cnt.get(tool, 0),
-            "people": people,
-            "need_sp": need,
-            "sprints": round(sp.get(tool, 0.0) / need, 2) if need else None,
-        })
-    return rows
-
-
 # ----------------------------------------------------------------- retro
 SPRINT_DAYS = 14
 

@@ -46,13 +46,11 @@ from virtual_dev.application.services.delivery_metrics import (
 from virtual_dev.application.services.process_metrics import (
     RETRO_LABEL,
     ReviewInfo,
-    reserve_by_tool,
     retro_items,
     review_from_notes,
     review_stats,
     scope_changes,
     stale_issues,
-    unassigned_in_sprint,
 )
 from virtual_dev.application.services.sprint_metrics import (
     MergeRequestInfo,
@@ -88,19 +86,6 @@ class _MergeRequestSource(Protocol):
     def discussions(self, project_id: int, iid: int) -> list[dict[str, Any]]: ...
 
 
-# People per tool whose sprint goes to that tool (for the grooming reserve).
-DEFAULT_TOOL_CAPACITY: dict[str, float] = {
-    "Krusenstern": 3, "Rainbow": 3, "Alertilka": 1, "Analyst": 1,
-    "Greeder": 1, "PTS": 1, "Translater": 1, "Боты": 1,
-}
-RESERVE_JQL = (
-    'project in (DM, BOTS) AND resolution = Unresolved AND "Story Points" > 0 '
-    'AND status != "Waiting For Response" AND created >= -270d'
-)
-UNESTIMATED_JQL = (
-    'project in (DM, BOTS) AND resolution = Unresolved AND "Story Points" is EMPTY '
-    'AND status != "Waiting For Response" AND created <= -14d AND created >= -270d'
-)
 EXTERNAL_FILTER_JQL = "filter = 58785"
 
 
@@ -156,8 +141,6 @@ class SprintMetricsCollector:
         jira_url: str = "https://jira.2gis.ru",
         today: date | None = None,
         leads: tuple[str, ...] = ("an.volobuev", "g.golovin"),
-        tool_capacity: dict[str, float] | None = None,
-        sp_per_person: float = 6.0,
         hours_per_day_by_login: dict[str, float] | None = None,
         mattermost: _ChatHistorySource | None = None,
         duty_channels: tuple[str, ...] = DUTY_CHANNELS,
@@ -181,8 +164,6 @@ class SprintMetricsCollector:
         self._prev_process: dict[int, dict[str, Any]] = {}
         self._hours_by_login = dict(hours_per_day_by_login or {})
         self._leads = leads
-        self._tool_capacity = dict(tool_capacity or DEFAULT_TOOL_CAPACITY)
-        self._sp_per_person = sp_per_person
         self._retro: dict[str, Any] = {}
         self._future: list[dict[str, Any]] = []
         self._team_raw: list[dict[str, Any]] = []
@@ -418,7 +399,6 @@ class SprintMetricsCollector:
                 sprint_id=sprint.id, sprint_start=sprint.start, outcomes=metrics.issues,
                 details=details, leads=self._leads, jira_url=self._jira_url,
             ),
-            "unassigned": unassigned_in_sprint(metrics.issues, self._jira_url),
         }
         if window is not None:
             out["retro"] = retro_items(self._retro, window=window, now=now, jira_url=self._jira_url)
@@ -482,8 +462,6 @@ class SprintMetricsCollector:
             out["mr_hygiene"] = hygiene
         out["stale"] = stale_issues(details, now, self._jira_url)
         checks = {
-            "reserve": self._reserve,
-            "unestimated": lambda: self._client.count(UNESTIMATED_JQL),
             "external": self._external,
             "next_sprint": lambda: self._next_sprint(_parse_jira_datetime(sprint_raw.get("endDate"))),
         }
@@ -841,15 +819,6 @@ class SprintMetricsCollector:
                     logger.warning("sprint metrics: diff size failed for {}", m.url)
             reviews.append(info)
         return review_stats(reviews, now=now, team=self._team)
-
-    def _reserve(self) -> list[dict[str, Any]]:
-        found = self._client.search_details(RESERVE_JQL)
-        active_ids = {int(s["id"]) for s in self._client.board_sprints(self._board_id)
-                      if str(s.get("state")).lower() == "active"}
-        return reserve_by_tool(
-            found, capacity_people=self._tool_capacity, sp_per_person=self._sp_per_person,
-            active_sprint_ids=active_ids,
-        )
 
     def _external(self) -> list[dict[str, Any]]:
         found = self._client.search_details(EXTERNAL_FILTER_JQL)

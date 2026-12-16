@@ -12,7 +12,6 @@ from virtual_dev.application.services.process_metrics import (
     ReviewInfo,
     is_blocking,
     is_convention,
-    reserve_by_tool,
     retro_items,
     review_from_notes,
     review_stats,
@@ -124,7 +123,7 @@ def test_scope_rule() -> None:
     assert rows["BOTS-1"]["reasons"] == "нет метки dm-tl-approved"
 
 
-def test_stale_reserve_retro() -> None:
+def test_stale_retro() -> None:
     now = _dt("2026-12-10T10:00:00")
     details = {
         "DM-1": IssueDetail("DM-1", status="In Progress", last_activity=_dt("2026-12-03T10:00:00")),
@@ -132,18 +131,6 @@ def test_stale_reserve_retro() -> None:
     }
     assert [s["key"] for s in stale_issues(details, now, "https://j")] == ["DM-1"]
 
-    pool = {
-        "DM-3": IssueDetail("DM-3", project="DM", components=("Rainbow",), story_points=5),
-        "DM-4": IssueDetail("DM-4", project="BOTS", story_points=2),
-        "DM-5": IssueDetail("DM-5", project="DM", components=("Rainbow",), story_points=3,
-                            sprint_names=("Bin",)),
-        "DM-6": IssueDetail("DM-6", project="DM", components=("Rainbow",), story_points=3,
-                            sprint_ids=(9,)),
-    }
-    rows = {r["tool"]: r for r in reserve_by_tool(pool, capacity_people={"Rainbow": 2, "Боты": 1},
-                                                  sp_per_person=5, active_sprint_ids={9})}
-    assert rows["Rainbow"]["reserve_sp"] == 5 and rows["Rainbow"]["sprints"] == 0.5
-    assert rows["Боты"]["sprints"] == 0.4
 
     items = {
         "DM-7": IssueDetail("DM-7", created=_dt("2026-12-01T10:00:00")),
@@ -249,7 +236,7 @@ async def test_flow_api(session_factory) -> None:
     http = TestClient(app)
 
     pipe = http.get("/api/flow/pipeline").json()
-    assert pipe[-1]["sprint"] == "26 Q4 S6"
+    assert pipe[-1]["sprint"] == "26 Q4 S6 (идёт)"  # the running sprint is marked on charts
     assert pipe[0]["commitment_pct"] == 100.0 and pipe[0]["typical_sp"] is None
     assert pipe[-1]["typical_sp"] == 6.0  # median of 2,4,6,8,10 SP closed
     assert pipe[-1]["scope_violations"] == 1
