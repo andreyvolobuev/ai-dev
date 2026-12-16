@@ -350,6 +350,10 @@ def review_stats(
     team_set = set(team or [])
     first: list[float] = []
     merge: list[float] = []
+    # Percentiles also take the MRs still waiting, with their wait so far (a lower bound):
+    # otherwise the slowest ones, still open, never pull the P75 up.
+    first_all: list[float] = []
+    merge_all: list[float] = []
     over4: list[dict[str, Any]] = []
     no_review: list[dict[str, Any]] = []
     waiting: list[dict[str, Any]] = []
@@ -387,8 +391,10 @@ def review_stats(
         if resp is not None:
             # From readiness, like the merge time: time in Draft is nobody's wait.
             first.append(working_days_between(min(since, resp), resp))
+            first_all.append(first[-1])
         elif r.state == "opened" and not draft:
             wait = working_days_between(since, now)
+            first_all.append(wait)
             if wait > REVIEW_FIRST_RESPONSE_WD:
                 waiting.append({**row, "wait_wd": round(wait, 1)})
         if merged is not None:
@@ -404,6 +410,7 @@ def review_stats(
                         empty.append({**row, "approver": who, "lines": r.diff_lines})
             wd = working_days_between(min(since, merged), merged)
             merge.append(wd)
+            merge_all.append(wd)
             if wd > REVIEW_MERGE_WD:
                 over4.append({**row, "merge_wd": round(wd, 1)})
             # «no_review» = merged with fewer than MIN_APPROVALS approvals of people.
@@ -413,6 +420,7 @@ def review_stats(
                 blocking_viol.append({**row, "problem": f"смержен с открытыми blocking: {r.blocking_open}"})
         elif r.state == "opened" and not draft:
             age = working_days_between(since, now)
+            merge_all.append(age)
             open_mrs.append({**row, "age_wd": round(age, 1),
                              "wait_wd": None if resp is not None else round(age, 1),
                              "first_response": "есть" if resp is not None else "нет"})
@@ -430,12 +438,16 @@ def review_stats(
     return {
         "mr_total": len(reviews),
         "mr_merged": merged_n,
-        "first_response_p50": _quantile(first, 0.5),
-        "first_response_p75": _quantile(first, 0.75),
-        "first_response_p90": _quantile(first, 0.9),
-        "merge_p50": _quantile(merge, 0.5),
-        "merge_p75": _quantile(merge, 0.75),
-        "merge_p90": _quantile(merge, 0.9),
+        "first_response_p50": _quantile(first_all, 0.5),
+        "first_response_p75": _quantile(first_all, 0.75),
+        "first_response_p90": _quantile(first_all, 0.9),
+        "first_response_n": len(first_all),
+        "first_response_open": len(first_all) - len(first),
+        "merge_p50": _quantile(merge_all, 0.5),
+        "merge_p75": _quantile(merge_all, 0.75),
+        "merge_p90": _quantile(merge_all, 0.9),
+        "merge_n": len(merge_all),
+        "merge_open": len(merge_all) - len(merge),
         "cycle_p75": _quantile(cycle, 0.75),
         "rounds_p75": _quantile(rounds, 0.75),
         "blocking_pct": _pct(sum(blocking_by.values()), sum(judged_by.values())),
@@ -524,9 +536,13 @@ def retro_items(
     ``carried`` — created before the sprint and still open at its end.
     ``open_list`` — open right now, with how many sprints each has lived.
     ``closed_sprints_median`` — how many sprints a closed agreement took.
+    ``prev_new`` / ``prev_closed`` — agreements of the previous sprint (the retro is held
+    on its last Friday) and how many of them were closed by this sprint's end: the rule
+    is to close an agreement by the next retro.
     """
     start, end = window
-    new = carried = closed = 0
+    prev_start = start - (end - start) - timedelta(days=1)
+    new = carried = closed = prev_new = prev_closed = 0
     closed_ages: list[int] = []
     open_list = []
     for d in items.values():
@@ -536,6 +552,9 @@ def retro_items(
         r = d.resolved
         if start <= c.date() <= end:
             new += 1
+        if prev_start <= c.date() < start:
+            prev_new += 1
+            prev_closed += r is not None and r.date() <= end
         if c.date() < start and (r is None or r.date() > end):
             carried += 1
         if r is not None and start <= r.date() <= end:
@@ -552,6 +571,9 @@ def retro_items(
         "new": new,
         "carried": carried,
         "closed": closed,
+        "prev_new": prev_new,
+        "prev_closed": prev_closed,
+        "prev_closed_pct": _pct(prev_closed, prev_new),
         "closed_sprints_median": statistics.median(closed_ages) if closed_ages else None,
         "open": len(open_list),
         "open_list": sorted(open_list, key=lambda x: -x["sprints"]),

@@ -244,7 +244,7 @@ def request_stats(
     schedule = schedule or DutySchedule()
     by_duty: dict[str, dict[str, int]] = {}
     waits: list[float] = []
-    in_time = with_task = n = pending = 0
+    in_time = with_task = n = pending = answered = 0
     rows: list[dict[str, Any]] = []
     per_channel: dict[str, dict[str, int]] = {}
     for name, posts in channels.items():
@@ -264,8 +264,6 @@ def request_stats(
             tz = schedule.tz(at)
             wh = (work_hours_between(at, first, tz) if first
                   else work_hours_between(at, min(now, end + timedelta(days=30)), tz))
-            if first is not None:
-                waits.append(wh)
             ok = first is not None and wh <= REQUEST_NORM_WH
             if first is None and wh <= REQUEST_NORM_WH:
                 # Not answered yet, but the 4 hours have not run out: not judged yet.
@@ -273,6 +271,9 @@ def request_stats(
                 stat["total"] -= 1
                 pending += 1
                 continue
+            # Unanswered past the norm: its wait so far is a lower bound of the first answer.
+            waits.append(wh)
+            answered += first is not None
             in_time += ok
             stat["in_time"] += ok
             on_duty = schedule.who(at)
@@ -295,7 +296,8 @@ def request_stats(
     return {
         "total": n,
         "pending": pending,
-        "answered": len(waits),
+        "answered": answered,
+        "first_answer_n": len(waits),
         "in_time": in_time,
         "in_time_pct": round(100.0 * in_time / n, 1) if n else None,
         "first_answer_wh_median": _median(waits),

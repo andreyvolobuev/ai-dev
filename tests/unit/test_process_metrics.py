@@ -76,7 +76,8 @@ def test_review_from_notes_and_stats() -> None:
     waiting = ReviewInfo(author="b", repo="r", iid=3, title="t3", url="u3", state="opened",
                          created_at="2026-12-01T10:00:00Z")
     st = review_stats([r, lonely, waiting], now=_dt("2026-12-04T10:00:00"), team=["a", "b", "c"])
-    assert st["first_response_p50"] == 1.0
+    # The MR still waiting counts with its wait so far.
+    assert st["first_response_p50"] == 2.0 and (st["first_response_n"], st["first_response_open"]) == (2, 1)
     assert st["over4_count"] == 1 and st["no_review_count"] == 1
     assert st["convention_pct"] == 50.0
     assert st["blocking_violations"] == 1
@@ -155,6 +156,14 @@ def test_stale_reserve_retro() -> None:
     r = retro_items(items, window=(date(2026, 11, 30), date(2026, 12, 13)), now=now, jira_url="https://j")
     assert (r["new"], r["carried"], r["closed"], r["open"]) == (1, 2, 1, 2)  # DM-9 and DM-10 carried
     assert r["open_list"][0]["key"] == "DM-9" and r["open_list"][0]["sprints"] == 14
+    # The previous retro (in 16.11 - 29.11): DM-11 closed in time, DM-12 not, DM-13 later.
+    items.update({
+        "DM-11": IssueDetail("DM-11", created=_dt("2026-11-27T10:00:00"), resolved=_dt("2026-12-10T10:00:00")),
+        "DM-12": IssueDetail("DM-12", created=_dt("2026-11-27T11:00:00")),
+        "DM-13": IssueDetail("DM-13", created=_dt("2026-11-27T12:00:00"), resolved=_dt("2026-12-15T10:00:00")),
+    })
+    r = retro_items(items, window=(date(2026, 11, 30), date(2026, 12, 13)), now=now, jira_url="https://j")
+    assert (r["prev_new"], r["prev_closed"], r["prev_closed_pct"]) == (3, 1, 33.3)
 
 
 class _Resp:
@@ -481,5 +490,5 @@ def test_review_cycle_starts_not_before_ready_and_waiting_count() -> None:
     waiting = ReviewInfo(author="b", repo="r", iid=2, title="t", url="u2", state="opened",
                          created_at="2026-12-01T10:00:00+03:00")
     r = review_stats([mr, waiting], now=datetime(2026, 12, 10, 12, tzinfo=UTC))
-    assert r["cycle_p75"] == r["merge_p75"] == 1.0
+    assert r["cycle_p75"] == 1.0 and r["merge_open"] == 1 and r["merge_n"] == 2
     assert r["waiting_count"] == 1

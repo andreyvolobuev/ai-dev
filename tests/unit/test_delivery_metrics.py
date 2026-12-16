@@ -94,7 +94,8 @@ def test_bugs_prod_and_qa() -> None:
     }
     r = bugs(found, start=start, end=end, now=end, jira_url="j")
     assert r["prod"] == 2 and r["prod_urgent"] == 1 and r["qa"] == 1
-    assert r["closed"] == 1 and r["fix_wd_median"] == 1.0
+    # BOTS-1 is still open: its age at the sprint's end is a lower bound of the fix time.
+    assert r["closed"] == 1 and r["fix_wd_median"] == 3.8 and (r["fix_n"], r["fix_open"]) == (2, 1)
     assert r["open"] == 1 and r["open_list"][0]["key"] == "BOTS-1"
     assert {x["key"]: x["where"] for x in r["list"]} == {"DM-1": "прод", "BOTS-1": "прод", "DM-2": "QA"}
 
@@ -278,8 +279,18 @@ def test_flow_times() -> None:
                     status_changes=(("2026-12-01T09:00:00.000+0000", "To Do", "In Progress"),))
     r = flow_times([_o("A"), _o("B", outcome="not_done")], {"A": d, "B": b},
                    start=start, end=end, now=datetime(2026, 12, 4, 9, tzinfo=UTC))
-    assert r["status_p85"]["Review"] == 1.0 and r["wip_per_person"] == 1.0
-    assert r["open_age_median"] is not None
+    # WIP at the end of 30.11 - 04.12: 1, 2, 2, 1, 1 -> 1.4 a day for the one developer.
+    assert r["status_p85"]["Review"] == 1.0 and r["wip_per_person"] == 1.4
+    # B is in work since 01.12 09:00: 3 working days by 04.12 09:00, from In Progress, not creation.
+    assert r["open_age_median"] == 3.0 and r["open_age_n"] == 1
+    # A, closed: the whole In Progress time counts even before the sprint started.
+    a = IssueDetail(key="A", status="Done", created=datetime(2026, 11, 20, tzinfo=UTC),
+                    resolved=datetime(2026, 12, 3, 9, tzinfo=UTC), status_changes=(
+        ("2026-11-26T09:00:00.000+0000", "To Do", "In Progress"),
+        ("2026-12-03T09:00:00.000+0000", "In Progress", "Done"),
+    ))
+    r = flow_times([_o("A")], {"A": a}, start=start, end=end, now=datetime(2026, 12, 4, 9, tzinfo=UTC))
+    assert r["status_p85"]["In Progress"] == 5.0
 
 
 def test_fmt_wh_and_not_code_files() -> None:

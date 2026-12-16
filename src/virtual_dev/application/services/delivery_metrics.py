@@ -150,7 +150,7 @@ def bugs(
     """Bugs created in [start, end): on prod and from QA; fix time of prod bugs."""
     created: list[dict[str, Any]] = []
     fix_wd: list[float] = []
-    prod = qa = urgent = closed = 0
+    prod = qa = urgent = closed = fix_open = 0
     closed_sp = 0.0
     open_now: list[dict[str, Any]] = []
     for d in found.values():
@@ -171,6 +171,10 @@ def bugs(
                     # Fix time of bugs that appeared in the sprint: closing an old
                     # bug from the backlog says nothing about how fast we fix.
                     fix_wd.append(row["fix_wd"])
+            elif kind == "prod":
+                # Still open: its age so far is a lower bound of the fix time.
+                fix_wd.append(_wd_between(d.created, max(d.created, min(now, end))))
+                fix_open += 1
             created.append(row)
             if kind == "prod":
                 prod += 1
@@ -194,6 +198,8 @@ def bugs(
         "closed": closed,
         "closed_sp": round(closed_sp, 1),
         "fix_wd_median": _median(fix_wd),
+        "fix_n": len(fix_wd),
+        "fix_open": fix_open,
         "open": len(open_now),
         "list": sorted(created, key=lambda x: x["created"], reverse=True),
         "open_list": sorted(open_now, key=lambda x: -x["age_wd"]),
@@ -498,42 +504,64 @@ def flow_times(
     outcomes: list[IssueOutcome], details: dict[str, IssueDetail], *,
     start: datetime, end: datetime, now: datetime,
 ) -> dict[str, Any]:
-    """Sprint issues: working days spent in In Progress / Review / Test inside the sprint
-    (P85 per group), work in progress per person at the end (now, while running), and
-    the median age of issues not closed by then (working days since creation)."""
+    """Flow metrics of the sprint, as in the Kanban Guide.
+
+    ``status_p85``: issues closed in the sprint, full working days spent in In Progress /
+    Review / Test over their whole life (not clipped to the sprint), P85 per group.
+    ``wip_per_person``: average daily WIP per developer: on each working day of the sprint
+    (up to now) issues in those statuses at the day's end / developers with issues.
+    ``open_age_median``: issues in work at the end (now, while running): working days
+    since they first went to In Progress (Work Item Age).
+    """
     upto = min(end, now)
     spent: dict[str, list[float]] = {g: [] for g in FLOW_GROUPS}
-    wip: dict[str, int] = defaultdict(int)
     people: set[str] = set()
     ages: list[float] = []
+    sprint: list[tuple[str, IssueDetail]] = []
     for o in outcomes:
         d = details.get(o.key)
         if d is None or o.outcome == "removed":
             continue
-        people.add(o.assignee or "-")
-        # Status timeline clipped to the sprint.
-        marks: list[tuple[datetime, str]] = [(start, status_at(d, start))]
-        for ts, _from, to in d.status_changes:
-            t = _parse(ts)
-            if t is not None and start < t < upto:
-                marks.append((t, to))
-        marks.append((upto, ""))
-        per: dict[str, float] = defaultdict(float)
-        for (t0, st), (t1, _next) in zip(marks, marks[1:], strict=False):
-            g = group_status(st)
-            if g in FLOW_GROUPS:
-                per[g] += _wd_between(t0, t1)
-        for g, v in per.items():
-            if v > 0:
-                spent[g].append(v)
-        if group_status(status_at(d, upto)) in FLOW_GROUPS:
-            wip[o.assignee or "-"] += 1
-        if o.outcome != "done" and d.created is not None:
-            ages.append(_wd_between(d.created, upto))
+        who = o.assignee or UNASSIGNED_LOGIN
+        if who != UNASSIGNED_LOGIN:
+            people.add(who)
+        sprint.append((who, d))
+        if o.outcome == "done":
+            born = d.created or start
+            done_at = d.resolved or upto
+            marks: list[tuple[datetime, str]] = [(born, status_at(d, born))]
+            for ts, _from, to in d.status_changes:
+                t = _parse(ts)
+                if t is not None and born < t < done_at:
+                    marks.append((t, to))
+            marks.append((done_at, ""))
+            per: dict[str, float] = defaultdict(float)
+            for (t0, st), (t1, _next) in zip(marks, marks[1:], strict=False):
+                g = group_status(st)
+                if g in FLOW_GROUPS:
+                    per[g] += _wd_between(t0, t1)
+            for g, v in per.items():
+                if v > 0:
+                    spent[g].append(v)
+        elif group_status(status_at(d, upto)) in FLOW_GROUPS:
+            began = d.in_progress_at or next(
+                (t for t in (_parse(ts) for ts, _f, to in d.status_changes if group_status(to) in FLOW_GROUPS)
+                 if t is not None), None) or d.created
+            if began is not None:
+                ages.append(_wd_between(min(began, upto), upto))
+    daily: list[int] = []
+    day = start.astimezone(MSK).date()
+    while people and day <= upto.astimezone(MSK).date():
+        if is_working_day(day):
+            at = min(datetime.combine(day, datetime.max.time(), tzinfo=MSK), upto)
+            daily.append(sum(1 for who, d in sprint
+                             if who != UNASSIGNED_LOGIN and group_status(status_at(d, at)) in FLOW_GROUPS))
+        day += timedelta(days=1)
     return {
         "status_p85": {g: _p85(v) for g, v in spent.items()},
-        "wip_per_person": round(sum(wip.values()) / len(people), 1) if people else None,
+        "wip_per_person": round(statistics.mean(daily) / len(people), 1) if daily else None,
         "open_age_median": round(statistics.median(ages), 1) if ages else None,
+        "open_age_n": len(ages),
     }
 
 

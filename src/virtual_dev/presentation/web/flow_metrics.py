@@ -34,6 +34,7 @@ from virtual_dev.infrastructure.db.models import SprintMetricsRow
 
 HOURS_PER_SP = 6.0
 HISTORY = 6  # closed sprints that make a "usual" value
+PERCENTILE_MIN_N = 5  # fewer items: a percentile tile is grey
 
 
 def next_sprint_sp(closed: list[list[dict[str, Any]]], nxt: dict[str, Any] | None) -> dict[str, float]:
@@ -663,6 +664,8 @@ def process_row(row: SprintMetricsRow) -> dict[str, Any]:
         "retro_new": retro.get("new"),
         "retro_carried": retro.get("carried"),
         "retro_closed": retro.get("closed"),
+        "retro_prev_closed_pct": retro.get("prev_closed_pct"),
+        "retro_prev_new": retro.get("prev_new"),
         "bus_pct": t.get("bus_pct"),
         "tech_pct": t.get("tech_pct"),
         "sup_pct": t.get("sup_pct"),
@@ -711,16 +714,48 @@ class Baseline:
     def value(self, key: str) -> float | None:
         return self._pick(key)[0]
 
-    def norm(self, key: str) -> str:
+    def norm(self, key: str, share: float = 1.0) -> str:
+        """``share`` < 1: a whole-sprint counter in a running sprint, the norm is pro-rated."""
         u, label = self._pick(key)
         # The base (previous quarter's median) is in the tooltip: on the tile it wraps the line.
-        return "не выше обычного" if u is None else f"до {u:g}"
+        if u is None:
+            return "не выше обычного"
+        return f"до {u:g}" if share >= 1 else f"до {round(u * share, 1):g} к сегодня"
 
-    def status(self, v: Any, key: str) -> int | None:
+    def status(self, v: Any, key: str, share: float = 1.0) -> int | None:
         u = self.value(key)
         if _num(v) is None or u is None:
             return None
+        u *= share
         return _status(v, lambda x: x <= u, lambda x: x <= u * 1.5 + 1)
+
+
+# Tiles that pile up towards the end of the sprint: while it runs, their value is a part
+# of the sprint and comparing it with the previous sprint's total is meaningless, so no arrow.
+CUMULATIVE_TILES = (
+    "Выполнение плана спринта", "Выполнение аналитики", "Выполнение QA", "Цели спринта", "Вылеты",
+    "Баги на проде", "Влёты", "Максимум SP", "MR без задачи",
+)
+
+
+def elapsed_share(cur: SprintMetricsRow, today: date | None = None) -> float:
+    """Share of the running sprint's working days already passed (today included); 1 if closed."""
+    if cur.state != "active" or cur.start_at is None or cur.end_at is None:
+        return 1.0
+    today = today or date.today()
+    total = work_days(cur.start_at.date(), cur.end_at.date())
+    if not total:
+        return 1.0
+    passed = [d for d in total if d <= today]
+    return max(len(passed), 1) / len(total)
+
+
+def no_arrows_while_running(out: list[dict[str, Any]], running: bool) -> list[dict[str, Any]]:
+    if running:
+        for r in out:
+            if r["metric"].startswith(CUMULATIVE_TILES):
+                r["num_before"] = None
+    return out
 
 
 def sprint_kpi(rows: list[SprintMetricsRow], cur: SprintMetricsRow) -> list[dict[str, Any]]:
@@ -875,14 +910,26 @@ def sprint_kpi(rows: list[SprintMetricsRow], cur: SprintMetricsRow) -> list[dict
         out.append(_row("Груминг", "Внешние тикеты без задачи в DM", v, "шт", "0", _zero(v),
                         "Тикеты в чужих проектах на нас без зеркальной задачи в DM (фильтр 58785)"))
     # -- code review ------------------------------------------------------
+    def few(status: int | None, n: Any) -> int | None:
+        # A percentile of a handful of MRs is noise: grey below PERCENTILE_MIN_N.
+        return None if n is not None and n < PERCENTILE_MIN_N else status
+
+    def n_note(n: Any, still: Any, what: str) -> str:
+        if n is None:
+            return ""
+        return f" По {n} MR, из них {still or 0} ещё {what}: их ожидание на сейчас входит в расчёт."
+
     out.append(_row("Код-ревью", "Время до первого ответа ревьюера (P75)", rv.get("first_response_p75"), "дн.",
-                    "до 1", _status(rv.get("first_response_p75"), lambda x: x <= 1, lambda x: x <= 2),
+                    "до 1", few(_status(rv.get("first_response_p75"), lambda x: x <= 1, lambda x: x <= 2),
+                                rv.get("first_response_n")),
                     f"75% MR получают первый комментарий или аппрув быстрее. "
-                    f"P50 {rv.get('first_response_p50')}, P90 {rv.get('first_response_p90')} раб. дн."))
+                    f"P50 {rv.get('first_response_p50')}, P90 {rv.get('first_response_p90')} раб. дн."
+                    + n_note(rv.get("first_response_n"), rv.get("first_response_open"), "без ответа")))
     out.append(_row("Код-ревью", "Мерж MR от готовности (P75)", rv.get("merge_p75"), "дн.",
-                    "до 4", _status(rv.get("merge_p75"), lambda x: x <= 4, lambda x: x <= 6),
+                    "до 4", few(_status(rv.get("merge_p75"), lambda x: x <= 4, lambda x: x <= 6), rv.get("merge_n")),
                     f"75% MR спринта смержены быстрее: от выхода из Draft до мержа, в рабочих днях. "
-                    f"P50 {rv.get('merge_p50')}, P90 {rv.get('merge_p90')} раб. дн."))
+                    f"P50 {rv.get('merge_p50')}, P90 {rv.get('merge_p90')} раб. дн."
+                    + n_note(rv.get("merge_n"), rv.get("merge_open"), "открыты")))
     if rv.get("waiting_count") is not None:
         out.append(_row("Код-ревью", "MR ждут первого ответа ревьюера дольше 1 раб. дн.", rv.get("waiting_count"),
                         "шт", "0", _zero(rv.get("waiting_count")),
@@ -927,11 +974,13 @@ def sprint_kpi(rows: list[SprintMetricsRow], cur: SprintMetricsRow) -> list[dict
 
     bg = proc.get("bugs") or {}
     if bg:
-        out.append(_row("Эксплуатация", "Баги на проде", bg.get("prod"), "шт", usual_norm("bugs_prod"),
-                        not_above_usual(bg.get("prod"), "bugs_prod"),
+        share = elapsed_share(cur)
+        out.append(_row("Эксплуатация", "Баги на проде", bg.get("prod"), "шт", base.norm("bugs_prod", share),
+                        base.status(bg.get("prod"), "bugs_prod", share),
                         f"Метка dm-prod-bug или тип «Ошибка», созданы в спринте; из них Blocker/Critical "
                         f"{bg.get('prod_urgent')}. Обычно {usual('bugs_prod')}. Закрыто {bg.get('closed')}, "
-                        f"чинили медианно {bg.get('fix_wd_median')} раб. дн., открыто сейчас {bg.get('open')}. "
+                        f"чинили медианно {bg.get('fix_wd_median')} раб. дн. (по {bg.get('fix_n', '-')} багам спринта, "
+                        f"открытые - с возрастом на сейчас), открыто сейчас {bg.get('open')}. "
                         f"QA нашёл на регрессе (dm-qa-bug): {bg.get('qa')}"))
     req = proc.get("requests") or {}
     if req:
@@ -940,7 +989,7 @@ def sprint_kpi(rows: list[SprintMetricsRow], cur: SprintMetricsRow) -> list[dict
         out.append(_row("Обращения", "Ответ заказчику за 4 раб. ч", req.get("in_time_pct"), "%",
                         "от 95%", _status(req.get("in_time_pct"), lambda x: x >= 95, lambda x: x >= 80),
                         f"Всего {req.get('total')} от людей вне команды" + (f" (в срок/всего: {chans})" if chans else "")
-                        + ". Ответ = сообщение команды в треде обращения. Первый ответ медианно "
+                        + ". Ответ = сообщение команды в треде обращения. Первый ответ медианно (неотвеченные - с ожиданием на сейчас) "
                         f"{req.get('first_answer_wh_median')} раб. ч; без ответа {req.get('total', 0) - req.get('answered', 0)}; "
                         f"с задачей в Jira {req.get('with_task_pct')}%"))
     dn = proc.get("duty_now")
@@ -1028,7 +1077,7 @@ def sprint_kpi(rows: list[SprintMetricsRow], cur: SprintMetricsRow) -> list[dict
                         "шт", "0", _zero(retro.get("carried")),
                         "retro-action-item, не закрытые к концу спринта"
                         + (f". Обычно закрываем за {med:g} спр." if med else "")))
-    return mark_failed_sources(out, proc.get("failed_sources") or [])
+    return mark_failed_sources(no_arrows_while_running(out, running), proc.get("failed_sources") or [])
 
 
 # Which tiles a source feeds: when it failed in the last run they go grey, not 0 or green.
@@ -1075,7 +1124,8 @@ TREND_SERIES: list[tuple[str, str, str, str, str]] = [
     ("Ревью: нарушения", "Не по конвенции", "t", "nonconv_pct", "%"),
     ("Ретро", "Новые договорённости", "t", "retro_new", "шт"),
     ("Ретро", "Переехавшие", "t", "retro_carried", "шт"),
-    ("Ретро", "Закрытые", "t", "retro_closed", "шт"),
+    # Of the previous retro's agreements, closed by this sprint's end (the rule: by the next retro).
+    ("Ретро", "Закрытые", "t", "retro_prev_closed_pct", "%"),
     ("Баланс", "bus", "t", "bus_pct", "%"),
     ("Баланс", "без метки", "t", "other_pct", "%"),
     ("Баланс", "tech", "t", "tech_pct", "%"),
@@ -1178,7 +1228,7 @@ MEDIAN_RULES: dict[str, tuple[str, Rule | None]] = {
     "nonconv_pct": ("до 20%", _range(lambda x: x <= 20, lambda x: x <= 50)),
     "retro_new": ("от 1", _range(lambda x: x >= 1, lambda x: x >= 0.5)),
     "retro_carried": ("0", _range(lambda x: x == 0, lambda x: x <= 2)),
-    "retro_closed": ("от 90%", _ratio("retro_closed", "retro_new", 0.9, 0.6)),
+    "retro_prev_closed_pct": ("от 90%", _range(lambda x: x >= 90, lambda x: x >= 60)),
     "bus_pct": ("50% ±10", _range(lambda x: 40 <= x <= 60, lambda x: 30 <= x <= 70)),
     "tech_pct": ("20% ±10", _range(lambda x: 10 <= x <= 30, lambda x: x <= 40)),
     "sup_pct": ("30% ±10", _range(lambda x: 20 <= x <= 40, lambda x: 10 <= x <= 50)),
@@ -1228,8 +1278,7 @@ MEDIAN_CONTEXT: dict[str, Callable[[Medians], str | None]] = {
     "logged_hours": lambda med: (None if med.get("visible_pct") is None
                                  else f"{med['visible_pct']:.0f}% доступного"),
     "invisible_hours": _part("invisible_hours", ["logged_hours", "invisible_hours"], "времени"),
-    "retro_closed": lambda med: (None if med.get("retro_new") is None or med.get("retro_closed") is None
-                                 else f"закрыто {med['retro_closed']:g} из {med['retro_new']:g} новых"),
+    "retro_prev_closed_pct": lambda med: "из договорённостей прошлого ретро",
     **{k: _part(k, ["planned_sp"], "плана")
        for k in ("punted_todo_sp", "punted_progress_sp", "punted_review_sp", "punted_test_sp",
                  "punted_waiting_sp")},
@@ -1242,7 +1291,7 @@ MEDIAN_DIRS: dict[str, Direction] = {
     "first_response_p75": "down", "merge_p75": "down", "no_review_pct": "down",
     "blocking_pct": "down", "empty_approvals_pct": "down", "cycle_p75": "down", "rounds_p75": "down",
     "commenters": "up", "over4_pct": "down", "nonconv_pct": "down",
-    "retro_new": "up", "retro_carried": "down", "retro_closed": "up",
+    "retro_new": "up", "retro_carried": "down", "retro_prev_closed_pct": "up",
     "bus_pct": (40, 60), "tech_pct": (10, 30), "sup_pct": (20, 40), "goal_pct": "up",
     "punted_todo_sp": "down", "punted_progress_sp": "down", "punted_review_sp": "down",
     "punted_test_sp": "down", "punted_waiting_sp": "down", "evenness_pct": "down", "bugs_prod": "down",
