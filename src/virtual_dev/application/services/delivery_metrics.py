@@ -44,7 +44,9 @@ TECH_LABEL = "dmp-tech"
 
 PROD_BUG_LABEL = "dm-prod-bug"
 # How the team closes a duplicate or "not a bug" (Dec 2026).
-NOT_A_BUG_RESOLUTIONS = ("Duplicate", "Won't Do", "Cannot Reproduce")
+# A bug counts as fixed only with one of these; any other resolution (Duplicate, Won't Do,
+# Won't Fix, Not A Bug, Cannot Reproduce, ...) means it was not a bug (audit 11).
+FIXED_RESOLUTIONS = ("Done", "Fixed", "Resolved")
 QA_BUG_LABEL = "dm-qa-bug"
 # Bugs of DM/BOTS that touch a window (created or resolved in it) or are open.
 BUGS_JQL = (
@@ -155,7 +157,7 @@ def bugs(
     open_now: list[dict[str, Any]] = []
     for d in found.values():
         kind = bug_kind(d)
-        if not kind or d.resolution in NOT_A_BUG_RESOLUTIONS:
+        if not kind or (d.resolution and d.resolution not in FIXED_RESOLUTIONS):
             continue  # closed as a duplicate or "not a bug": neither a bug nor a fix
         row = {
             "key": d.key, "title": d.summary, "url": f"{jira_url}/browse/{d.key}",

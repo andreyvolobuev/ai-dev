@@ -442,7 +442,8 @@ def test_not_a_bug_resolutions_are_left_out() -> None:
 
     t = datetime(2026, 12, 2, 10, tzinfo=MSK)
     found = {k: IssueDetail(key=k, labels=("dm-prod-bug",), created=t, resolved=t + timedelta(days=1), resolution=r)
-             for k, r in (("A", "Done"), ("B", "Duplicate"), ("C", "Won't Do"), ("D", "Cannot Reproduce"))}
+             for k, r in (("A", "Done"), ("B", "Duplicate"), ("C", "Won't Do"), ("D", "Cannot Reproduce"),
+                          ("E", "Won't Fix"), ("F", "Not A Bug"))}
     r = bugs(found, start=t - timedelta(days=1), end=t + timedelta(days=10), now=t + timedelta(days=5),
              jira_url="https://jira")
     assert r["prod"] == 1 and r["closed"] == 1

@@ -708,6 +708,7 @@ def process_row(row: SprintMetricsRow) -> dict[str, Any]:
         "retro_carried": retro.get("carried"),
         "retro_closed": retro.get("closed"),
         "retro_prev_closed_pct": retro.get("prev_closed_pct"),
+        "retro_prev_closed": retro.get("prev_closed"),
         "retro_prev_new": retro.get("prev_new"),
         "bus_pct": t.get("bus_pct"),
         "tech_pct": t.get("tech_pct"),
@@ -813,16 +814,40 @@ TAIL_NORM_PCT = 30.0  # an even close gives ~20% (2 of 10 days), plus the closin
 TAIL_WATCH_PCT = 45.0
 
 
-def tail_pct(row: SprintMetricsRow) -> float | None:
-    """SP closed in the sprint's last TAIL_DAYS working days and on its closing day, % of the plan."""
-    ev = (row.process_json or {}).get("evenness") or {}
-    days = ev.get("days") or []
-    if not days or row.end_at is None:
+def _sprint_days(row: SprintMetricsRow) -> list[date]:
+    """Working days of the sprint's Jira window and its closing day: the next working day
+    after the window (for a closed sprint - the day it was really closed, from the data)."""
+    if row.start_at is None or row.end_at is None:
+        return []
+    days = work_days(row.start_at.date(), row.end_at.date())
+    seen = [date.fromisoformat(d["day"]) for d in ((row.process_json or {}).get("evenness") or {}).get("days") or []]
+    after = [d for d in seen if d > row.end_at.date()]
+    if after:
+        return days + sorted(set(after))
+    nxt = row.end_at.date() + timedelta(days=1)
+    while not work_days(nxt, nxt):
+        nxt += timedelta(days=1)
+    return [*days, nxt]
+
+
+def tail_pct(row: SprintMetricsRow, today: date | None = None) -> float | None:
+    """SP closed in the last TAIL_DAYS working days of the sprint window and on its closing
+    day, % of all SP closed in the sprint (audit 2: of the plan it looked even when little
+    was closed). Empty until the first tail day has come."""
+    ev = ((row.process_json or {}).get("evenness") or {}).get("days") or []
+    if not ev or row.end_at is None:
         return None
-    end = row.end_at.date().isoformat()
-    inside = [d for d in days if d["day"] <= end]
-    tail = inside[-TAIL_DAYS:] + [d for d in days if d["day"] > end]
-    return round(sum(d["pct"] for d in tail), 1)
+    window = [d for d in _sprint_days(row) if d <= row.end_at.date()]
+    if len(window) < TAIL_DAYS:
+        return None
+    first_tail = window[-TAIL_DAYS]
+    if row.state == "active" and (today or date.today()) < first_tail:
+        return None
+    closed = sum(d.get("sp") or 0.0 for d in ev)
+    if not closed:
+        return None
+    tail = sum(d.get("sp") or 0.0 for d in ev if date.fromisoformat(d["day"]) >= first_tail)
+    return round(100.0 * tail / closed, 1)
 
 
 def elapsed_share(cur: SprintMetricsRow, today: date | None = None) -> float:
@@ -953,9 +978,9 @@ def sprint_kpi(rows: list[SprintMetricsRow], cur: SprintMetricsRow) -> list[dict
     if tail is not None:
         row = _row("Ведение спринта", "Закрыто в последние 2 дня", tail, "%", f"до {TAIL_NORM_PCT:g}%",
                    None if running else _status(tail, lambda x: x <= TAIL_NORM_PCT, lambda x: x <= TAIL_WATCH_PCT),
-                   "SP, закрытые в последние 2 рабочих дня спринта и в день его закрытия, от SP плана на старте. "
-                   "При ровном закрытии это около 20%; много - закрываем пачкой в конце. График сгорания - "
-                   "на вкладке «Ведение спринта»")
+                   "Доля закрытых в спринте SP, закрытых в последние 2 рабочих дня спринта и в день его "
+                   "закрытия. При ровной работе и закрытии на дейли это около 25%; много - закрываем пачкой в конце. "
+                   "Пока хвост спринта не наступил, значения нет. График сгорания - на вкладке «Ведение спринта»")
         if running:
             row["status_text"] = "идёт"
         out.append(row)
@@ -1007,6 +1032,9 @@ def sprint_kpi(rows: list[SprintMetricsRow], cur: SprintMetricsRow) -> list[dict
                      "у dm-data «Источник» и «Данные», у dmp-sup срок (кроме dm-alert); у DM ещё эпик, компонент и заказчик. "
                      "Полный DoR - со спринтов от 14.12.2026, раньше только оценка, dmp-*, эпик и компонент. Список внизу")),
                              sprint_tasks))
+    prev_row = closed[-1] if closed and closed[-1] is not cur else (closed[-2] if len(closed) > 1 else None)
+    if prev_row is not None and bool(proc.get("dor_full")) != bool((prev_row.process_json or {}).get("dor_full")):
+        out[-1]["num_before"] = None  # the DoR changed between the sprints: «было N» would compare two rules
     if "external" in proc:
         v = len(proc.get("external") or [])
         out.append(_row("Груминг", "Внешние тикеты без задачи в DM", v, "шт", "0", _zero(v),
@@ -1124,7 +1152,7 @@ def sprint_kpi(rows: list[SprintMetricsRow], cur: SprintMetricsRow) -> list[dict
                         f"или остановлен регулярный сбор Rainbow "
                         f"(пришёл ночью или в выходной - до 12:00 следующего рабочего дня, то есть 2 часа от начала рабочего дня дежурного). "
                         f"Отреагировали на {al.get('reacted', '-')} из {al.get('total')}, из них медианно "
-                        f"за {al.get('reaction_wh_median')} раб. ч"
+                        + (f"за {al.get('reaction_wh_median'):g} раб. ч" if al.get('reaction_wh_median') is not None else "- реакций ещё нет")
                         + (f". Нет доступа к: {', '.join(miss)}" if miss else "")))
         if al.get("not_taken") is not None:
             out.append(_row("Дежурство", "Алерты не взяты", al.get("not_taken"), "шт", "0",
@@ -1176,8 +1204,9 @@ def sprint_kpi(rows: list[SprintMetricsRow], cur: SprintMetricsRow) -> list[dict
         if debt.get("sup_overdue") is not None:
             row = _row("Бэклог", "Саппорт просрочен", debt.get("sup_overdue"), "шт", "0", _zero(debt.get("sup_overdue")),
                        "Открытые dmp-sup с Due Date в прошлом: срок - обещание заказчику, как ответ за 4 часа. "
-                       f"Закрыто в срок за спринт: {debt.get('sup_in_time_pct') if debt.get('sup_in_time_pct') is not None else '-'}%. "
-                       "Список внизу")
+                       + (f"Закрыто в срок за спринт: {debt.get('sup_in_time_pct'):g}%. " if debt.get('sup_in_time_pct') is not None
+                          else "За спринт не закрыто ни одной задачи саппорта со сроком. ")
+                       + "Список внизу")
             out.append(row)
     # -- pace of the running sprint and open prod bugs -----------------------
     out.append(_row("Ведение спринта", "Темп спринта", pace_pct(cur, t), "%", "от 90%",
@@ -1205,7 +1234,7 @@ def sprint_kpi(rows: list[SprintMetricsRow], cur: SprintMetricsRow) -> list[dict
 SOURCE_ROWS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     # source: (processes, metric prefixes)
     "gitlab": (("Код-ревью",), ("MR без задачи",)),
-    "worklog": (("Дейли",), ("Задачи, оценённые точно",)),
+    "worklog": (("Дейли",), ("Задачи, оценённые точно", "Задачи в работе без движения")),
 }
 SOURCE_NAMES = {"gitlab": "GitLab", "worklog": "списаний времени"}
 
@@ -1513,21 +1542,24 @@ def burndown(rows: list[SprintMetricsRow], cur: SprintMetricsRow) -> list[dict[s
             out.append(acc)
         return out
 
-    days = ((cur.process_json or {}).get("evenness") or {}).get("days") or []
+    ev = {d["day"]: d for d in ((cur.process_json or {}).get("evenness") or {}).get("days") or []}
     planned = _num(_team(cur).get("planned_sp")) or 0.0
     idx = rows.index(cur)
     past = [cumulative(r) for r in [r for r in rows[:idx] if r.state == "closed"][-HISTORY:]]
     scope = (cur.process_json or {}).get("scope") or []
-    today = date.today().isoformat()
-    out, closed, plan = [], 0.0, planned
-    for i, d in enumerate(days):
-        if cur.state == "active" and d["day"] > today:
-            break
-        closed += d.get("sp") or 0.0
-        plan = planned + sum(_num(x.get("sp")) or 0.0 for x in scope if (x.get("added_at") or "")[:10] <= d["day"])
+    today = date.today()
+    out, closed = [], 0.0
+    # Every day of the sprint (audit 23): closed stays empty after today, the plan and the
+    # usual curve go to the end, so it is visible where the line has to come.
+    for i, day in enumerate(_sprint_days(cur)):
+        iso = day.isoformat()
+        future = cur.state == "active" and day > today
+        closed += (ev.get(iso) or {}).get("sp") or 0.0
+        cut = min(iso, today.isoformat()) if cur.state == "active" else iso
+        plan = planned + sum(_num(x.get("sp")) or 0.0 for x in scope if (x.get("added_at") or "")[:10] <= cut)
         usual = _median([c[i] for c in past if len(c) > i])
-        out.append({"n": i + 1, "day": f"{d['day'][8:10]}.{d['day'][5:7]}", "closed": round(closed, 1), "plan": round(plan, 1),
-                    "usual": round(usual * planned / 100, 1) if usual is not None else None})
+        out.append({"n": i + 1, "day": f"{iso[8:10]}.{iso[5:7]}", "closed": None if future else round(closed, 1),
+                    "plan": round(plan, 1), "usual": round(usual * planned / 100, 1) if usual is not None else None})
     return out
 
 

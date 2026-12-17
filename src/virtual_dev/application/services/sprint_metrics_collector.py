@@ -69,7 +69,7 @@ from virtual_dev.infrastructure.db.models import SprintMetricsRow
 _MSK = timezone(timedelta(hours=3))
 
 # Bump when the computation changes: closed sprints get recomputed once.
-METRICS_VERSION = 30
+METRICS_VERSION = 31
 FINAL_AFTER = timedelta(days=1)  # a closed sprint is recounted for a day, then frozen
 
 _REPORT_BUCKETS = (
@@ -448,6 +448,8 @@ class SprintMetricsCollector:
                 out["alert_tasks"] = tasks
             await self._poker_titles(out)
         out["zero_sp_plan"] = zero_sp_plan(metrics.issues, details, self._jira_url)
+        # Which DoR the sprint was checked by: the dashboard does not compare across the change.
+        out["dor_full"] = bool(self._dor_full_since and sprint.start and sprint.start.date() >= self._dor_full_since)
         out["estimate"] = estimate_accuracy(metrics.issues, details, hours_per_sp=6.0, jira_url=self._jira_url)
         if not active:
             prev = self._prev_process.get(sprint.id) or {}
@@ -847,7 +849,7 @@ class SprintMetricsCollector:
     def _intake(self, details: dict[str, Any], now: datetime, start: datetime | None) -> dict[str, Any]:
         fields = ["summary", "reporter", "created"]
         no_sprint = self._client.raw_search(
-            "project = DM AND sprint is EMPTY AND resolution = Unresolved AND created >= -90d", fields)
+            "project = DM AND issuetype != Epic AND sprint is EMPTY AND resolution = Unresolved AND created >= -90d", fields)
         cave = (self._client.raw_search(f"sprint = {self._cave_sprint_id} AND resolution = Unresolved", fields)
                 if self._cave_sprint_id else [])
         return intake(no_sprint, cave, details, self._debt_raw, start=start or now, at=now,
