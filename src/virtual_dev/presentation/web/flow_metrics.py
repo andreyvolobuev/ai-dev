@@ -822,6 +822,18 @@ class Baseline:
             first, data = self.since[key]
             if len(data) < MIN_QUARTER_SPRINTS:
                 return None, ""
+            # Same rule as the others once the base has full quarters: the lowest quarter limit,
+            # so a noisy sprint does not raise the norm.
+            by_q: dict[tuple[int, int], list[dict[str, Any]]] = {}
+            for x in data:
+                qq = _quarter(str(x.get("sprint") or ""))
+                if qq is not None:
+                    by_q.setdefault(qq, []).append(x)
+            lims = [(lim, qq) for qq, rows in by_q.items()
+                    if len(rows) >= MIN_QUARTER_SPRINTS and (lim := self._limit(rows, key)) is not None]
+            if lims:
+                lim, qq = min(lims)
+                return lim, f"Q{qq[1]} {qq[0]}"
             return self._limit(data, key), f"с {first}"
         lims = [(lim, qq) for qq, data in self.quarters.items()
                 if (lim := self._limit(data, key)) is not None]

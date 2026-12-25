@@ -464,22 +464,26 @@ def review_stats(
             blocking_by.update({k: v for k, v in r.blocking_by.items() if in_team(k)})
             resolved_other = list(r.resolved_by_other)
         else:
-            lo, hi = start.isoformat(), now.isoformat()
-            notes = [x for x in r.note_log if lo <= x["at"] <= hi]
+            # Compare moments, not strings: GitLab writes +07:00, the sprint start is MSK, now is UTC.
+            def inside(ts: str) -> bool:
+                t = _parse(ts)
+                return t is not None and start <= t <= now
+            notes = [x for x in r.note_log if inside(x["at"])]
             for who in {x["who"] for x in notes}:
                 if in_team(who):
                     reviewer_count[who] += 1
             for x in notes:
                 if not x["top"]:
                     continue
-                if x["at"] >= CONVENTION_SINCE.isoformat():
+                t_at = _parse(x["at"])
+                if t_at is not None and t_at >= CONVENTION_SINCE:
                     comments += 1
                     conv += x["judged"]
                 if in_team(x["who"]):
                     comments_by[x["who"]] += 1
                     judged_by[x["who"]] += x["judged"]
                     blocking_by[x["who"]] += x["blocking_judged"]
-            resolved_other = [x["by"] for x in r.resolved_log if x["at"] and lo <= x["at"] <= hi]
+            resolved_other = [x["by"] for x in r.resolved_log if x["at"] and inside(x["at"])]
         row = {"author": r.author, "url": r.url, "title": r.title, "repo": r.repo}
         if resp is not None:
             # From readiness, like the merge time: time in Draft is nobody's wait.

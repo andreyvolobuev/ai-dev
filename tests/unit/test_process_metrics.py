@@ -578,3 +578,38 @@ async def test_containers_get_the_label_in_the_running_sprint(session_factory) -
     out = await col._mark_containers({"DM-1": IssueDetail("DM-1", (), summary="Ревью в команде (Крис, 26 Q4 S6)"),
                                       "DM-2": IssueDetail("DM-2", (), summary="Обычная задача")})
     assert C.added == [("DM-1", "dm-container")] and "dm-container" in out["DM-1"].labels
+
+
+def test_review_window_compares_moments_not_strings() -> None:
+    from datetime import UTC, datetime, timedelta, timezone
+
+    from virtual_dev.application.services.process_metrics import ReviewInfo, review_from_notes, review_stats
+    msk = timezone(timedelta(hours=3))
+    base = ReviewInfo(author="a", repo="g/r", iid=1, title="x", url="u", state="opened",
+                      created_at="2026-12-15T10:00:00+07:00")
+    # written 21.12 08:00 +07:00 = 01:00 UTC; collected 04:00 UTC the same day
+    disc = [{"notes": [{"author": {"username": "b"}, "body": "nit: x", "created_at": "2026-12-21T08:00:00+07:00"}]}]
+    info = review_from_notes(base, disc)
+    r = review_stats([info], now=datetime(2026, 12, 21, 4, tzinfo=UTC), start=datetime(2026, 12, 14, tzinfo=msk))
+    assert r["comments"] == 1 and set(r["reviewers"]) == {"b"}
+
+
+def test_fresh_base_takes_the_lowest_quarter_once_it_has_full_quarters() -> None:
+    from types import SimpleNamespace
+
+    from virtual_dev.presentation.web import flow_metrics as fm
+
+    def row(name: str, n: int, state: str = "closed") -> SimpleNamespace:
+        return SimpleNamespace(name=name, state=state, process_json={"alert_tasks": {"open": n, "created": 1}},
+                               developers_json=[], unplanned_json=[], sprint_id=name)
+
+    orig, orig_p = fm.process_row, fm.pipeline_row
+    fm.process_row = lambda r: {"alert_tasks_open": r.process_json["alert_tasks"]["open"], "sprint": r.name}
+    fm.pipeline_row = lambda r, *_: {}
+    try:
+        rows = [row("27 Q1 S1", 1), row("27 Q1 S2", 2), row("27 Q1 S3", 3), row("27 Q1 S4", 2),
+                row("27 Q2 S1", 30), row("27 Q2 S2", 40), row("27 Q2 S3", 5, "active")]
+        # Q1 limit 4.7; all sprints together would give a much higher one.
+        assert fm.Baseline(rows, rows[-1]).value("alert_tasks_open") == 4.7
+    finally:
+        fm.process_row, fm.pipeline_row = orig, orig_p
