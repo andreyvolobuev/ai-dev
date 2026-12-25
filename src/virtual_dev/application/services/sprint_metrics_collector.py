@@ -54,6 +54,7 @@ from virtual_dev.application.services.process_metrics import (
     stale_issues,
 )
 from virtual_dev.application.services.sprint_metrics import (
+    CONTAINER_LABEL,
     MergeRequestInfo,
     compute_sprint_metrics,
 )
@@ -65,7 +66,7 @@ from virtual_dev.application.services.sprint_metrics_extra import (
 )
 from virtual_dev.application.services.work_calendar import KNOWN_YEARS
 from virtual_dev.infrastructure.db.base import session_scope
-from virtual_dev.infrastructure.db.models import SprintMetricsRow
+from virtual_dev.infrastructure.db.models import MergedMrCacheRow, SprintMetricsRow
 
 _MSK = timezone(timedelta(hours=3))
 
@@ -153,7 +154,11 @@ class SprintMetricsCollector:
         mr_stale_days: int = 30,
         cave_sprint_id: int = 0,
         dino_token: str = "",
+        container_regex: str = "",
     ) -> None:
+        # Container tasks opened every sprint (team review, one person's support): the bot
+        # puts dm-container on them itself in the running sprint (Andrey, 25.12).
+        self._container_re = re.compile(container_regex, re.IGNORECASE) if container_regex else None
         # The duty process starts on this day; before it alerts are shown without a verdict.
         self._duty_start = duty_start
         self._requests_since = requests_since or date(2026, 9, 1)
@@ -313,6 +318,8 @@ class SprintMetricsCollector:
             e["key"] for bucket in _REPORT_BUCKETS for e in report.get(bucket) or [] if e.get("key")
         })
         details = await asyncio.to_thread(self._client.issue_details, keys) if keys else {}
+        if sprint.state == "active":
+            details = await self._mark_containers(details)
         metrics = compute_sprint_metrics(sprint, report, details, team)
 
         unplanned: list[dict[str, Any]] = []
@@ -400,6 +407,52 @@ class SprintMetricsCollector:
             "sprint metrics: {} ({}) — {} developers, {} issues, {} findings",
             sprint.name, sprint.state, len(metrics.developers) - 1, len(metrics.issues), len(unplanned),
         )
+
+    async def _load_mr_cache(self, keys: list[tuple[int, int]]) -> None:
+        """Merged MRs already fetched once, from the DB (it survives a deploy)."""
+        need = [k for k in keys if k not in self._merged_mr_cache]
+        if not need:
+            return
+        try:
+            async with session_scope(self._session_factory) as session:
+                rows = (await session.execute(select(MergedMrCacheRow).where(
+                    MergedMrCacheRow.project_id.in_({k[0] for k in need})))).scalars().all()
+            wanted = set(need)
+            for r in rows:
+                if (r.project_id, r.iid) in wanted:
+                    self._merged_mr_cache[(r.project_id, r.iid)] = (list(r.discussions_json or []), r.diff_lines)
+        except Exception:
+            logger.warning("sprint metrics: merged MR cache not read")
+
+    async def _save_mr_cache(self, fresh: list[tuple[tuple[int, int], tuple[list[dict[str, Any]], int | None]]]) -> None:
+        if not fresh:
+            return
+        try:
+            async with session_scope(self._session_factory) as session:
+                for (pid, iid), (disc, lines) in fresh:
+                    await session.merge(MergedMrCacheRow(project_id=pid, iid=iid, discussions_json=disc,
+                                                         diff_lines=lines, cached_at=datetime.now(UTC)))
+        except Exception:
+            logger.warning("sprint metrics: merged MR cache not saved")
+
+    async def _mark_containers(self, details: dict[str, Any]) -> dict[str, Any]:
+        """Put dm-container on container tasks of the running sprint that lack it."""
+        if self._container_re is None or not hasattr(self._client, "add_label"):
+            return details
+        from dataclasses import replace
+
+        out = dict(details)
+        for key, d in details.items():
+            if CONTAINER_LABEL in d.labels or not self._container_re.search(d.summary or ""):
+                continue
+            try:
+                await asyncio.to_thread(self._client.add_label, key, CONTAINER_LABEL)
+            except Exception:
+                logger.warning("sprint metrics: could not label container {}", key)
+                continue
+            logger.info("sprint metrics: {} labelled {}", key, CONTAINER_LABEL)
+            out[key] = replace(d, labels=(*d.labels, CONTAINER_LABEL))
+        return out
 
     # -- process health ---------------------------------------------------
     async def _process(
@@ -825,6 +878,8 @@ class SprintMetricsCollector:
         discussions and diff size are cached between ticks; the rest is fetched in parallel."""
         own = [m for m in mrs if m.repo.split("/")[0] in self._own_groups]
         limit = asyncio.Semaphore(REVIEW_FETCH_PARALLEL)
+        await self._load_mr_cache([(m.project_id, m.iid) for m in own if m.merged_at])
+        fresh: list[tuple[tuple[int, int], tuple[list[dict[str, Any]], int | None]]] = []
 
         async def one(m: MergeRequestInfo) -> ReviewInfo:
             base = ReviewInfo(
@@ -852,12 +907,14 @@ class SprintMetricsCollector:
                                 logger.warning("sprint metrics: diff size failed for {}", m.url)
                 if m.merged_at and disc is not None:
                     self._merged_mr_cache[key] = (disc, lines)
+                    fresh.append((key, (disc, lines)))
             info = review_from_notes(base, disc or [])
             if m.merged_at:
                 info.diff_lines = lines
             return info
 
         reviews = list(await asyncio.gather(*(one(m) for m in own)))
+        await self._save_mr_cache(fresh)
         return review_stats(reviews, now=now, team=self._team, start=start)
 
     def _intake(self, details: dict[str, Any], now: datetime, start: datetime | None) -> dict[str, Any]:
@@ -868,7 +925,7 @@ class SprintMetricsCollector:
         cave = (self._client.raw_search(f"sprint = {self._cave_sprint_id} AND resolution = Unresolved", fields)
                 if self._cave_sprint_id else [])
         return intake(no_sprint, cave, details, self._debt_raw, start=start or now, at=now,
-                      jira_url=self._jira_url)
+                      jira_url=self._jira_url, cave_sprint_id=self._cave_sprint_id)
 
     def _external(self) -> list[dict[str, Any]]:
         found = self._client.search_details(EXTERNAL_FILTER_JQL)

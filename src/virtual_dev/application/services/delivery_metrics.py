@@ -504,6 +504,7 @@ def _ever_in_sprint(issue: dict[str, Any]) -> bool:
 def intake(
     no_sprint_raw: list[dict[str, Any]], cave_raw: list[dict[str, Any]], details: dict[str, IssueDetail],
     debt_raw: list[dict[str, Any]], *, start: datetime, at: datetime, jira_url: str,
+    cave_sprint_id: int = 0,
 ) -> dict[str, Any]:
     """The way into the process: every task is filed by the template into the cave.
 
@@ -527,8 +528,18 @@ def intake(
                           "url": f"{jira_url}/browse/{issue.get('key')}"})
     cave_ages = [(at - c).total_seconds() / 86400 for c in
                  (_parse((i.get("fields") or {}).get("created")) for i in cave_raw) if c is not None]
-    lag = [(d.sp_set_at - d.created).total_seconds() / 86400 for d in details.values()
-           if d.sp_set_at is not None and d.created is not None and start <= d.sp_set_at < at]
+    def entered(d: IssueDetail) -> datetime | None:
+        """When the task last came into the cave before its estimate (it may come back from
+        DM. TODO months later); never in the cave - its creation."""
+        best = None
+        for sid, _who, ts in d.sprint_added:
+            t = _parse(ts)
+            if sid == cave_sprint_id and t is not None and d.sp_set_at is not None and t <= d.sp_set_at:
+                best = t if best is None or t > best else best
+        return best or d.created
+
+    lag = [(d.sp_set_at - e).total_seconds() / 86400 for d in details.values()
+           if d.sp_set_at is not None and (e := entered(d)) is not None and start <= d.sp_set_at < at]
     lead = []
     for issue in debt_raw:
         f = issue.get("fields") or {}

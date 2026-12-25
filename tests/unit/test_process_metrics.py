@@ -550,3 +550,31 @@ def test_review_comments_count_in_the_sprint_they_were_written() -> None:
                       created_at="2026-12-01T10:00:00Z", ready_at="2026-12-15T10:00:00Z")
     r2 = review_stats([late], now=datetime(2026, 12, 13, 23, tzinfo=UTC), start=datetime(2026, 11, 30, tzinfo=UTC))
     assert r2["first_response_n"] == 0 and r2["merge_n"] == 0
+
+
+def test_author_reply_without_push_returns_mr_to_reviewers() -> None:
+    from virtual_dev.application.services.process_metrics import ReviewInfo, review_from_notes
+    base = ReviewInfo(author="a", repo="g/r", iid=1, title="x", url="u", state="merged",
+                      created_at="2026-12-14T07:00:00Z", merged_at="2026-12-18T07:00:00Z")
+    disc = [{"notes": [{"author": {"username": "b"}, "body": "question: why?", "created_at": "2026-12-15T07:00:00Z"},
+                       {"author": {"username": "a"}, "body": "because", "created_at": "2026-12-16T07:00:00Z"}]}]
+    info = review_from_notes(base, disc)
+    # reviewers: 14 -> 15 and 16 -> 18; the author: 15 -> 16
+    assert info.author_wd is not None and info.reviewer_wd is not None and info.reviewer_wd > info.author_wd
+
+
+async def test_containers_get_the_label_in_the_running_sprint(session_factory) -> None:
+    from virtual_dev.application.services.sprint_metrics import IssueDetail
+    from virtual_dev.application.services.sprint_metrics_collector import SprintMetricsCollector
+
+    class C:
+        added: list = []
+
+        def add_label(self, key, label):
+            self.added.append((key, label))
+
+    col = SprintMetricsCollector(client=C(), session_factory=session_factory, board_id=1, name_regex=".",
+                                 container_regex=r"^Ревью в команде \(")
+    out = await col._mark_containers({"DM-1": IssueDetail("DM-1", (), summary="Ревью в команде (Крис, 26 Q4 S6)"),
+                                      "DM-2": IssueDetail("DM-2", (), summary="Обычная задача")})
+    assert C.added == [("DM-1", "dm-container")] and "dm-container" in out["DM-1"].labels

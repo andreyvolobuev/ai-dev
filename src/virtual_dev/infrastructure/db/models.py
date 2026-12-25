@@ -538,3 +538,16 @@ class SprintMetricsRow(Base):
     version: Mapped[int] = mapped_column(Integer, default=0)
     computed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
 
+
+class MergedMrCacheRow(Base):
+    """Discussions and diff size of a merged MR: a merged MR does not change any more, so it
+    is fetched from GitLab once, and the first collection after a deploy does not take 18 minutes."""
+
+    __tablename__ = "merged_mr_cache"
+
+    project_id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    iid: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    discussions_json: Mapped[list[dict[str, object]]] = mapped_column(JSON, default=list)
+    diff_lines: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    cached_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+

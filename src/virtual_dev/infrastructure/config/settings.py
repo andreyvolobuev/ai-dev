@@ -228,6 +228,11 @@ class Settings(BaseSettings):
     sprint_metrics_cave_sprint_id: int = 3024
     # /api/flow answers are kept this long (seconds): one dashboard asks the same thing dozens of times.
     flow_api_cache_seconds: int = 60
+    # Container tasks the bot labels dm-container in the running sprint: «Ревью в команде (...)»,
+    # «[support] <name> - Q4 S6», «Support <name> — 26 Q3 S5». Empty = off.
+    sprint_metrics_container_regex: str = (
+        r"^\s*Ревью в команде \(|^\s*\[?support\]?\s+\S+.*\bQ\d\s*S\d|^\s*\[?support\]?\s+(?:\d\d\s*)?Q\d\s*S\d"
+    )
     # Manual XmR limits for «not above usual» norms (metric key -> limit), when the process or a
     # metric's definition changed. Raising a norm is Andrey's decision. JSON in env.
     flow_baseline_overrides: dict[str, float] = {}

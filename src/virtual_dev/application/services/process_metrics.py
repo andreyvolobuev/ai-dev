@@ -272,7 +272,7 @@ def _who_holds(base: ReviewInfo, events: list[tuple[datetime, str]]) -> None:
     """Split a merged MR's time from readiness to merge between reviewers and its author.
 
     It waits for reviewers until they comment (then the author owes a change) or enough
-    of them approve (then the author owes the merge); an author's push hands it back.
+    of them approve (then the author owes the merge); an author's push or reply hands it back.
     """
     merged = _parse(base.merged_at)
     start = _parse(base.ready_at) or _parse(base.created_at)
@@ -288,7 +288,7 @@ def _who_holds(base: ReviewInfo, events: list[tuple[datetime, str]]) -> None:
         new = side
         if kind == "review":
             new = "author"
-        elif kind == "push":
+        elif kind in ("push", "reply"):
             new = "reviewer" if approvals < MIN_APPROVALS else side
         elif kind == "approve":
             approvals += 1
@@ -324,6 +324,11 @@ def review_from_notes(base: ReviewInfo, discussions: list[dict[str, Any]]) -> Re
                 at_push = _parse(note.get("created_at"))
                 if at_push is not None:
                     events.append((at_push, "push"))
+            if who == base.author and not system:
+                # The author answered a comment without pushing: the MR is back with reviewers.
+                at_reply = _parse(note.get("created_at"))
+                if at_reply is not None:
+                    events.append((at_reply, "reply"))
             if not who or who == base.author or is_bot(who):
                 continue
             if system and body.lower().startswith("unapproved"):

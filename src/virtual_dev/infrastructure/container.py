@@ -539,6 +539,7 @@ def _build_sprint_metrics_collector(
         mr_stale_days=settings.sprint_metrics_mr_stale_days,
         cave_sprint_id=settings.sprint_metrics_cave_sprint_id,
         dino_token=settings.sprint_metrics_dino_token,
+        container_regex=settings.sprint_metrics_container_regex,
     )
 
 

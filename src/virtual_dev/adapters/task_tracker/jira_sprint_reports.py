@@ -154,6 +154,12 @@ class JiraSprintReportClient:
                 break
         return out
 
+    def add_label(self, key: str, label: str) -> None:
+        """Add one label to an issue (keeps the others)."""
+        resp = self._session.put(f"{self._base}/rest/api/2/issue/{key}",
+                                 json={"update": {"labels": [{"add": label}]}}, timeout=_TIMEOUT)
+        resp.raise_for_status()
+
     def count(self, jql: str) -> int:
         data = self._get("/rest/api/2/search", {
             "jql": jql, "maxResults": 0, "fields": "key", "validateQuery": "false",
