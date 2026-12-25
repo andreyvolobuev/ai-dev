@@ -48,7 +48,9 @@ DUTY_LABEL = "dm-duty"
 # Container tasks opened every sprint (team review, support of one person): hours go there,
 # but they are not sprint work - no intake, DoR, carry, WIP or lead-time rules.
 CONTAINER_LABEL = "dm-container"
-NOT_SPRINT_WORK = (DUTY_LABEL, CONTAINER_LABEL)
+# A reminder task done every month and never filed again (Andrey, 25.12): not sprint work.
+NO_STATS_LABEL = "no-stats"
+NOT_SPRINT_WORK = (DUTY_LABEL, CONTAINER_LABEL, NO_STATS_LABEL)
 
 
 def not_sprint_work(labels) -> bool:

@@ -70,7 +70,7 @@ from virtual_dev.infrastructure.db.models import SprintMetricsRow
 _MSK = timezone(timedelta(hours=3))
 
 # Bump when the computation changes: closed sprints get recomputed once.
-METRICS_VERSION = 33
+METRICS_VERSION = 34
 FINAL_AFTER = timedelta(days=1)  # a closed sprint is recounted for a day, then frozen
 
 _REPORT_BUCKETS = (
@@ -421,7 +421,8 @@ class SprintMetricsCollector:
                 # A closed sprint is seen as at its end: MRs open then, with their age then.
                 at = now if active else min(now, datetime(window[1].year, window[1].month, window[1].day,
                                                           23, 59, 59, tzinfo=_MSK))
-                out["review"] = await self._reviews(mrs, at)
+                start_at = datetime(window[0].year, window[0].month, window[0].day, tzinfo=_MSK)
+                out["review"] = await self._reviews(mrs, at, start_at)
         if window is not None:
             start_dt = datetime(window[0].year, window[0].month, window[0].day, tzinfo=_MSK)
             end_dt = datetime(window[1].year, window[1].month, window[1].day, tzinfo=_MSK) + timedelta(days=1)
@@ -818,7 +819,8 @@ class SprintMetricsCollector:
         for r in rows:
             r["title"] = titles.get(r.get("key"), "")
 
-    async def _reviews(self, mrs: list[MergeRequestInfo], now: datetime) -> dict[str, Any]:
+    async def _reviews(self, mrs: list[MergeRequestInfo], now: datetime,
+                       start: datetime | None = None) -> dict[str, Any]:
         """Review numbers of the team's MRs. A merged MR does not change any more: its
         discussions and diff size are cached between ticks; the rest is fetched in parallel."""
         own = [m for m in mrs if m.repo.split("/")[0] in self._own_groups]
@@ -856,7 +858,7 @@ class SprintMetricsCollector:
             return info
 
         reviews = list(await asyncio.gather(*(one(m) for m in own)))
-        return review_stats(reviews, now=now, team=self._team)
+        return review_stats(reviews, now=now, team=self._team, start=start)
 
     def _intake(self, details: dict[str, Any], now: datetime, start: datetime | None) -> dict[str, Any]:
         fields = ["summary", "reporter", "created"]

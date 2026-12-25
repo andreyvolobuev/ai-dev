@@ -204,7 +204,8 @@ def alert_tasks_tile(cur: Any, base: Baseline) -> dict[str, Any]:
         "chart": "Задачи по алертам", "metric": "Открыто сейчас", "name": "Открыто сейчас, шт",
         "value": v, "median": text, "last": text, "last_sprint": _short(cur.name) if cur is not None else "",
         "label": text, "arrow": NBSP, "arrow_status": GREY,
-        "norm": _norm_line(base.norm(key) if base.value(key) is not None else "", None),
+        "norm": (_norm_line(base.norm(key), None) if base.value(key) is not None
+                 else (base.note(key) or "\u00a0")),
         "status": GREY if status is None else status,
     }
 
@@ -779,6 +780,24 @@ class Baseline:
                 by_q.setdefault(rq, []).append(both(r))
         self.quarters = {k: v for k, v in sorted(by_q.items()) if len(v) >= MIN_QUARTER_SPRINTS}
         self.recent = [both(r) for r in closed[-HISTORY:]]
+        # Series whose definition changed: the base starts when the current setup appeared.
+        self.since: dict[str, tuple[str, list[dict[str, Any]]]] = {}
+        cur_channels = set((((cur.process_json or {}).get("alerts") or {}).get("per_channel") or {})
+                           if cur is not None else ())
+        if cur_channels:
+            # Alerts: only sprints that had every channel of the current one.
+            ok = [r for r in closed if cur_channels <= set((((r.process_json or {}).get("alerts") or {})
+                                                            .get("per_channel") or {}))]
+            first = next((r for r in closed if r in ok), None)
+            self.since["alerts_per_week"] = (_short(first.name) if first else _short(cur.name),
+                                             [both(r) for r in ok])
+        def had_tasks(r: SprintMetricsRow) -> bool:
+            at = (r.process_json or {}).get("alert_tasks") or {}
+            return any((_num(at.get(k)) or 0) > 0 for k in ("created", "closed", "open"))
+        start = next((i for i, r in enumerate(closed) if had_tasks(r)), None)
+        tasks = closed[start:] if start is not None else []
+        self.since["alert_tasks_open"] = (_short(tasks[0].name) if tasks else (_short(cur.name) if cur else ""),
+                                          [both(r) for r in tasks])
 
     @staticmethod
     def _limit(data: list[dict[str, Any]], key: str) -> float | None:
@@ -788,9 +807,22 @@ class Baseline:
         mr = moving_range(vals) or 0.0
         return round(statistics.mean(vals) + XMR_K * mr, 1)
 
+    def note(self, key: str) -> str:
+        """Why there is no norm yet for a series with a fresh base: «база с S6, 1 из 4 спр.»."""
+        if key in self.since and key not in BASELINE_OVERRIDES:
+            first, data = self.since[key]
+            if len(data) < MIN_QUARTER_SPRINTS:
+                return f"база с {first}, {len(data)} из {MIN_QUARTER_SPRINTS} спр."
+        return ""
+
     def _pick(self, key: str) -> tuple[float | None, str]:
         if key in BASELINE_OVERRIDES:
             return float(BASELINE_OVERRIDES[key]), "вручную"
+        if key in self.since:
+            first, data = self.since[key]
+            if len(data) < MIN_QUARTER_SPRINTS:
+                return None, ""
+            return self._limit(data, key), f"с {first}"
         lims = [(lim, qq) for qq, data in self.quarters.items()
                 if (lim := self._limit(data, key)) is not None]
         if lims:
@@ -982,7 +1014,7 @@ def sprint_kpi(rows: list[SprintMetricsRow], cur: SprintMetricsRow) -> list[dict
     out.append(_row("Планирование", "Взято SP к обычно закрываемым", load, "×", "до ×1.1",
                     _status(load, lambda x: x <= 1.1, lambda x: x <= 1.3),
                     f"(План {p['planned_sp']} SP + обычные влёты {added if added is not None else 0:g} SP) / "
-                    f"обычно закрываем {p['typical_sp']} SP (медианы 6 спринтов). "
+                    f"обычно закрываем {_fmt(p['typical_sp'], 'SP')} (медианы 6 спринтов). "
                     "Больше ×1 = взяли больше, чем успеваем вместе с влётами"))
     gt = t
     running = cur.state == "active"
@@ -1105,7 +1137,8 @@ def sprint_kpi(rows: list[SprintMetricsRow], cur: SprintMetricsRow) -> list[dict
                     + n_note(rv.get("first_response_n"), rv.get("first_response_open"), "без ответа")))
     out.append(_row("Код-ревью", "Мерж MR от готовности (P75)", rv.get("merge_p75"), "дн.",
                     "до 4", few(_status(rv.get("merge_p75"), lambda x: x <= 4, lambda x: x <= 6), rv.get("merge_n")),
-                    f"75% MR спринта смержены быстрее: от выхода из Draft до мержа, в рабочих днях. "
+                    f"75% MR спринта смержены быстрее или ещё открыты меньше этого (открытые входят со своим "
+                    f"возрастом): от выхода из Draft до мержа, в рабочих днях. "
                     f"P50 {rv.get('merge_p50')}, P90 {rv.get('merge_p90')} раб. дн."
                     + n_note(rv.get("merge_n"), rv.get("merge_open"), "открыты")))
     if rv.get("waiting_count") is not None:
@@ -1159,10 +1192,14 @@ def sprint_kpi(rows: list[SprintMetricsRow], cur: SprintMetricsRow) -> list[dict
         out.append(_row("Эксплуатация", "Баги на проде", bg.get("prod"), "шт", base.norm("bugs_prod", running),
                         base.status(bg.get("prod"), "bugs_prod", running),
                         f"Метка dm-prod-bug или тип «Ошибка», созданы в спринте; из них Blocker/Critical "
-                        f"{bg.get('prod_urgent')}. Обычно {usual('bugs_prod')}. Закрыто {bg.get('closed')}, "
-                        f"починенные в спринте баги чинили медианно {bg.get('fix_wd_median')} раб. дн. от создания "
-                        f"(по {bg.get('fix_n', '-')}). Открыто {bg.get('open')}, возраст P85 {bg.get('open_age_p85')} раб. дн. "
-                        f"QA нашёл на регрессе (dm-qa-bug): {bg.get('qa')}"))
+                        f"{bg.get('prod_urgent')}. Норма - верхняя граница обычного: {usual_norm('bugs_prod')}. "
+                        f"Закрыто {bg.get('closed')}"
+                        + (f", починенные в спринте баги чинили медианно {bg.get('fix_wd_median')} раб. дн. от создания "
+                           f"(по {bg.get('fix_n', '-')}). " if bg.get('fix_wd_median') is not None
+                           else ", починенных в спринте багов нет. ")
+                        + f"Открыто {bg.get('open')}"
+                        + (f", возраст P85 {bg.get('open_age_p85')} раб. дн. " if bg.get('open_age_p85') is not None else ". ")
+                        + f"QA нашёл на регрессе (dm-qa-bug): {bg.get('qa')}"))
     req = proc.get("requests") or {}
     if req:
         chans = ", ".join(f"{k} {v['in_time']}/{v['total']}" for k, v in (req.get("per_channel") or {}).items()
@@ -1221,9 +1258,11 @@ def sprint_kpi(rows: list[SprintMetricsRow], cur: SprintMetricsRow) -> list[dict
             out.append(_row("Дежурство", "Брошенные MR", n_mr, "шт", "0", duty(_zero(n_mr)),
                             "Открытые MR в группах команды старше месяца или по закрытым задачам. "
                             "Дежурный раз в неделю пишет авторам: закрыть или довести. Список внизу"))
-        out.append(_row("Дежурство", "Алертов в неделю", al.get("per_week"), "шт", usual_norm("alerts_per_week"),
+        out.append(_row("Дежурство", "Алертов в неделю", al.get("per_week"), "шт",
+                        usual_norm("alerts_per_week") if usual("alerts_per_week") is not None
+                        else base.note("alerts_per_week"),
                         duty(not_above_usual(al.get("per_week"), "alerts_per_week")),
-                        f"Шум в каналах дежурного. Обычно {usual('alerts_per_week')}. По каналам: "
+                        "Шум в каналах дежурного. База - спринты с тем же набором каналов, что сейчас. По каналам: "
                         + ", ".join(f"{k} {v}" for k, v in (al.get("per_channel") or {}).items())))
     if proc.get("krus_open") is not None:
         out.append(_row("Дежурство", "Открыто в krusenstern-prod-alerts", proc.get("krus_open"), "шт", "0",
@@ -1266,7 +1305,8 @@ def sprint_kpi(rows: list[SprintMetricsRow], cur: SprintMetricsRow) -> list[dict
         opened = bg.get("open_list") or []
         urgent = sum(1 for b in opened if b.get("priority") in ("Blocker", "Critical"))
         row = _row("Эксплуатация", "Открытые баги прода", len(opened), "шт", "0 Blocker/Critical",
-                   BAD if urgent else OK, f"Открыто сейчас: {len(opened)}, из них Blocker/Critical: {urgent}")
+                   BAD if urgent else OK,
+                   f"Открыто {'сейчас' if running else 'на конец спринта'}: {len(opened)}, из них Blocker/Critical: {urgent}")
         row["norm_note"] = f"Blocker/Critical: {urgent}, норма: 0"
         out.append(row)
     # -- retro --------------------------------------------------------------
@@ -1602,7 +1642,9 @@ def median_tiles(pipe: list[dict[str, Any]], proc: list[dict[str, Any]],
             recent = before = None  # within the usual spread: no arrow
         norm, rule = MEDIAN_RULES.get(key, ("", None))
         status = rule(m, med, (recent, before)) if rule is not None and m is not None else None
-        if key in QUARTER_KEYS and base is not None and base.value(key) is not None:
+        if key in QUARTER_KEYS and base is not None and base.value(key) is None and base.note(key):
+            norm, status = base.note(key), None
+        elif key in QUARTER_KEYS and base is not None and base.value(key) is not None:
             # The median is almost never above the upper limit: count the sprints above it.
             lim = base.value(key)
             above = sum(1 for v in tail[-HISTORY:] if v is not None and v > lim)
@@ -1776,11 +1818,11 @@ def build_router(factory: async_sessionmaker[AsyncSession], cache_seconds: float
         rows = await rows_sorted()
         out = []
         for r in rows[-n:]:
-            by = {tile_index(x["metric"]): x for x in sprint_kpi(rows, r)}
+            tiles = {tile_index(x["metric"]): x for x in sprint_kpi(rows, r)}
             rec: dict[str, Any] = {"time": int(r.start_at.timestamp() * 1000) if r.start_at else None,
                                    "sprint": _chart_label(r)}
             for i, (_p, short) in enumerate(TILE_NAMES):
-                x = by.get(i)
+                x = tiles.get(i)
                 rec[short] = GREY if x is None or x["status"] is None else x["status"]
             out.append(rec)
         if by != "tile":

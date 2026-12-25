@@ -221,7 +221,7 @@ class _FakeClient:
     def count(self, jql):
         return 3
 
-    def raw_search(self, jql, fields, max_issues=5000):
+    def raw_search(self, jql, fields, max_issues=5000, changelog=False):
         return [{"key": "DM-1", "fields": {"labels": ["dmp-tech"], "created": "2026-06-01T00:00:00.000+0000",
                                            "resolutiondate": None}}]
 
@@ -265,6 +265,10 @@ async def test_flow_api(session_factory) -> None:
     assert med["Закрыто всего"]["median"] == "6 SP" and med["Закрыто всего"]["last"] == "10 SP"
     assert med["Закрыто всего"]["last_sprint"] == "26 Q4 S5"
 
+    grid = http.get("/api/flow/grid", params={"n": 3, "by": "tile", "skip": "Автоапрувы"}).json()
+    assert list(grid[0])[0] == "Плитка" and "26 Q4 S6 (идёт)" in grid[0]
+    assert "Автоапрувы" not in {r["Плитка"] for r in grid}
+    assert "time" in http.get("/api/flow/grid", params={"n": 3}).json()[0]
     groups = http.get("/api/flow/medians", params={"chart": "Обещание"}).json()
     assert {g["chart"] for g in groups} == {"Обещание"} and groups[2]["value"] == 6.0
     assert groups[2]["name"] == "Закрыто всего, SP"
@@ -526,3 +530,23 @@ def test_review_speed_skips_mrs_merged_without_review() -> None:
     reviewed.approvals = 2
     r = review_stats([self_merged, reviewed], now=now)
     assert r["merged_unreviewed"] == 1 and r["merge_n"] == 1 and r["no_review_count"] == 1
+
+
+def test_review_comments_count_in_the_sprint_they_were_written() -> None:
+    from datetime import UTC, datetime
+
+    from virtual_dev.application.services.process_metrics import ReviewInfo, review_from_notes, review_stats
+    base = ReviewInfo(author="a", repo="g/r", iid=1, title="x", url="u", state="opened",
+                      created_at="2026-11-20T10:00:00Z")
+    disc = [{"notes": [{"author": {"username": "b"}, "body": "nit: x", "created_at": "2026-11-25T10:00:00Z"}]},
+            {"notes": [{"author": {"username": "b"}, "body": "nit: y", "created_at": "2026-12-02T10:00:00Z"}]},
+            {"notes": [{"author": {"username": "c"}, "body": "nit: z", "created_at": "2026-12-20T10:00:00Z"}]}]
+    info = review_from_notes(base, disc)
+    r = review_stats([info], now=datetime(2026, 12, 13, 23, tzinfo=UTC),
+                     start=datetime(2026, 11, 30, tzinfo=UTC))
+    assert r["comments"] == 1 and set(r["reviewers"]) == {"b"}
+    # Left Draft only after the sprint's end: a Draft then, it waited for nobody.
+    late = ReviewInfo(author="a", repo="g/r", iid=2, title="y", url="u2", state="opened",
+                      created_at="2026-12-01T10:00:00Z", ready_at="2026-12-15T10:00:00Z")
+    r2 = review_stats([late], now=datetime(2026, 12, 13, 23, tzinfo=UTC), start=datetime(2026, 11, 30, tzinfo=UTC))
+    assert r2["first_response_n"] == 0 and r2["merge_n"] == 0

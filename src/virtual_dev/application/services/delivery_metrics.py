@@ -454,7 +454,8 @@ def debt_backlog(raw: list[dict[str, Any]], at: datetime, since: datetime | None
         overdue: list[dict[str, Any]] = []
         for issue in raw:
             f = issue.get("fields") or {}
-            if label not in (f.get("labels") or []):
+            # Duty shift, containers and reminders are not backlog: the same rule as the sprint.
+            if label not in (f.get("labels") or []) or not_sprint_work(f.get("labels") or []):
                 continue
             created = _parse(f.get("created"))
             resolved = _parse(f.get("resolutiondate"))
@@ -601,7 +602,7 @@ WAIT_GROUP = "Ожидание"
 CYCLE_SMALL_SP = 2.0  # cycle time is split into small (up to 2 SP) and big issues
 # 0 SP work that lives as long as the issue it serves (QA of a dev task, analytics, a duty
 # shift): it would make «small issues» look slow, so it is not in the cycle time.
-CYCLE_SKIP_LABELS = ("dm-qa", "analytics", "dm-duty", "dm-container")
+CYCLE_SKIP_LABELS = ("dm-qa", "analytics", "dm-duty", "dm-container", "no-stats")
 
 
 def _quantile_or_none(values: list[float], q: float) -> float | None:

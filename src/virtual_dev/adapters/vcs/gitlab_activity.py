@@ -61,10 +61,11 @@ class GitlabActivityClient:
                                  "updated_after": f"{start}T00:00:00Z"}):
                 merged_in = bool(m.merged_at) and lo <= m.merged_at[:23] <= hi
                 closed_in = m.state == "closed" and lo <= m.created_at[:23] <= hi
-                if merged_in or closed_in or (include_open and m.state == "opened"):
-                    seen[m.url] = m
-                elif not include_open and open_at(m, hi):
+                if not include_open and open_at(m, hi):
+                    # Open at the sprint's end first: closed or merged later, it still waited then.
                     seen[m.url] = as_of(m, hi)
+                elif merged_in or closed_in or (include_open and m.state == "opened"):
+                    seen[m.url] = m
             for m in self._list({"author_username": author, "state": "opened"}):
                 if include_open:
                     seen[m.url] = m

@@ -29,6 +29,7 @@ from typing import Any
 from virtual_dev.application.services.sprint_metrics import (
     CONTAINER_LABEL,
     DUTY_LABEL,
+    NOT_SPRINT_WORK,
     not_sprint_work,
     UNASSIGNED_LOGIN,
     IssueDetail,
@@ -40,7 +41,7 @@ URGENT_PRIORITIES = ("Blocker", "Critical")
 SUP_LABEL = "dmp-sup"
 RETRO_LABEL = "retro-action-item"
 # QA tasks enter a running sprint by design (agreed Dec 2026): not a scope violation.
-SCOPE_EXEMPT_LABELS = ("dm-qa", "analytics", DUTY_LABEL, CONTAINER_LABEL)  # the duty shift task is added on its first day
+SCOPE_EXEMPT_LABELS = ("dm-qa", "analytics", *NOT_SPRINT_WORK)  # the duty shift task is added on its first day
 # A mid-sprint addition is legal only if urgent AND approved on the daily by the
 # team lead or the tech lead with this label (rule since Dec 2026).
 APPROVED_LABEL = "dm-tl-approved"
@@ -247,6 +248,12 @@ class ReviewInfo:
     # Merged MRs: working days the MR waited for reviewers vs for its author (who holds it).
     reviewer_wd: float | None = None
     author_wd: float | None = None
+    # Dated notes of other people, so a sprint counts only what was written in it (audit 3):
+    # {"at", "who", "top" (a thread's first comment), "judged" (with a convention prefix,
+    # since CONVENTION_SINCE), "blocking", "approve"}.
+    note_log: list[dict[str, Any]] = field(default_factory=list)
+    # Blocking threads resolved by someone else: {"at" (resolved), "by"}.
+    resolved_log: list[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -330,6 +337,14 @@ def review_from_notes(base: ReviewInfo, discussions: list[dict[str, Any]]) -> Re
                 if at_ok is not None:
                     events.append((at_ok, "approve"))
             at = _parse(note.get("created_at"))
+            if at is not None:
+                base.note_log.append({
+                    "at": at.isoformat(), "who": who, "approve": system,
+                    "top": not system and idx == 0,
+                    "judged": not system and idx == 0 and at >= CONVENTION_SINCE and is_convention(body),
+                    "blocking": not system and idx == 0 and is_blocking(body),
+                    "blocking_judged": not system and idx == 0 and at >= CONVENTION_SINCE and is_blocking(body),
+                })
             if at is not None and (first_at is None or at < first_at):
                 first_at, first_who = at, who
             if who not in reviewers:
@@ -355,6 +370,8 @@ def review_from_notes(base: ReviewInfo, discussions: list[dict[str, Any]]) -> Re
                     if by and by != who:
                         base.blocking_resolved_by_other += 1
                         base.resolved_by_other = (*base.resolved_by_other, by)
+                        ra = _parse(note.get("resolved_at") or note.get("updated_at"))
+                        base.resolved_log.append({"at": ra.isoformat() if ra else "", "by": by})
                 elif note.get("resolvable", True):
                     base.blocking_open += 1
     base.reviewers = tuple(reviewers)
@@ -381,8 +398,12 @@ MR_BIG_LINES = 400  # a MR bigger than this is hard to review well
 
 def review_stats(
     reviews: list[ReviewInfo], *, now: datetime, team: list[str] | None = None,
+    start: datetime | None = None,
 ) -> dict[str, Any]:
-    """Sprint-level review numbers and the lists behind them."""
+    """Sprint-level review numbers and the lists behind them.
+
+    With ``start``, comments, approvals and blocking resolutions count only when made in
+    [start, now]: an MR open across sprints brings into each one only what was written in it."""
     team_set = set(team or [])
     first: list[float] = []
     merge: list[float] = []
@@ -422,16 +443,38 @@ def review_stats(
         # A Draft is not ready: nobody owes it a review. Review clocks start
         # when the MR left Draft (last "marked as ready"), not when it was opened.
         draft = r.state == "opened" and is_draft(r.title, r.draft)
-        since = max(created, _parse(r.ready_at) or created)
-        for who in r.reviewers:
-            if not team_set or who in team_set:
-                reviewer_count[who] += 1
-        comments += r.comments
-        conv += r.comments_convention
+        ready = _parse(r.ready_at)
+        if r.state == "opened" and ready is not None and ready > now:
+            draft = True  # left Draft only after the moment we look at: a Draft then
+        since = max(created, ready or created)
         in_team = (lambda who: not team_set or who in team_set)
-        comments_by.update({k: v for k, v in r.comments_by.items() if in_team(k)})
-        judged_by.update({k: v for k, v in r.judged_by.items() if in_team(k)})
-        blocking_by.update({k: v for k, v in r.blocking_by.items() if in_team(k)})
+        if start is None:
+            for who in r.reviewers:
+                if in_team(who):
+                    reviewer_count[who] += 1
+            comments += r.comments
+            conv += r.comments_convention
+            comments_by.update({k: v for k, v in r.comments_by.items() if in_team(k)})
+            judged_by.update({k: v for k, v in r.judged_by.items() if in_team(k)})
+            blocking_by.update({k: v for k, v in r.blocking_by.items() if in_team(k)})
+            resolved_other = list(r.resolved_by_other)
+        else:
+            lo, hi = start.isoformat(), now.isoformat()
+            notes = [x for x in r.note_log if lo <= x["at"] <= hi]
+            for who in {x["who"] for x in notes}:
+                if in_team(who):
+                    reviewer_count[who] += 1
+            for x in notes:
+                if not x["top"]:
+                    continue
+                if x["at"] >= CONVENTION_SINCE.isoformat():
+                    comments += 1
+                    conv += x["judged"]
+                if in_team(x["who"]):
+                    comments_by[x["who"]] += 1
+                    judged_by[x["who"]] += x["judged"]
+                    blocking_by[x["who"]] += x["blocking_judged"]
+            resolved_other = [x["by"] for x in r.resolved_log if x["at"] and lo <= x["at"] <= hi]
         row = {"author": r.author, "url": r.url, "title": r.title, "repo": r.repo}
         if resp is not None:
             # From readiness, like the merge time: time in Draft is nobody's wait.
@@ -479,11 +522,11 @@ def review_stats(
                              "first_response": "есть" if resp is not None else "нет"})
             if age > REVIEW_MERGE_WD:
                 over4.append({**row, "merge_wd": round(age, 1), "open": True})
-        if r.blocking_resolved_by_other:
+        if resolved_other:
             blocking_viol.append({
                 **row,
-                "problem": f"blocking закрыт не автором комментария: {r.blocking_resolved_by_other}"
-                           f" ({', '.join(sorted(set(r.resolved_by_other)))})",
+                "problem": f"blocking закрыт не автором комментария: {len(resolved_other)}"
+                           f" ({', '.join(sorted(set(resolved_other)))})",
             })
     merged_n = len(merge)
     total_reviews = sum(reviewer_count.values())
