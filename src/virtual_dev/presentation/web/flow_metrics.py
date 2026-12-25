@@ -1521,8 +1521,8 @@ MEDIAN_RULES: dict[str, tuple[str, Rule | None]] = {
     "bugs_fix_wd": ("до 5 дн.", _range(lambda x: x <= 5, lambda x: x <= 10)),
     "backlog_depth": ("1-3", lambda m, _med, _t: depth_status(m)),
     # One rule with «Сводка»: a stock is judged by its flow - closed not less than came in.
-    "tech_open": ("закрыто не меньше, чем пришло", lambda _m, med, _t: _flow_status(med, "tech")),
-    "sup_open": ("закрыто не меньше, чем пришло", lambda _m, med, _t: _flow_status(med, "sup")),
+    "tech_open": ("закрыто ≥ пришло", lambda _m, med, _t: _flow_status(med, "tech")),
+    "sup_open": ("закрыто ≥ пришло", lambda _m, med, _t: _flow_status(med, "sup")),
     "requests_in_time_pct": ("от 95%", _range(lambda x: x >= 95, lambda x: x >= 80)),
     "requests_wh": ("до 4 ч", _range(lambda x: x <= 4, lambda x: x <= 8)),
     # One rule with «Сводка»: while the time is not fully logged the fact is too low - grey.
@@ -1837,8 +1837,11 @@ def build_router(factory: async_sessionmaker[AsyncSession], cache_seconds: float
             for rec in out:
                 row[rec["sprint"]] = rec.get(short, GREY)
             table.append(row)
+        closed_cols = {rec["sprint"] for rec, r in zip(out, rows[-n:], strict=False) if r.state == "closed"}
+
         def history(row: dict[str, Any]) -> int:
-            return sum(1 for k, v in row.items() if k != "Плитка" and v in (OK, WATCH, BAD))
+            # History = a verdict in closed sprints: a snapshot only the running sprint has is not one.
+            return sum(1 for k, v in row.items() if k in closed_cols and v in (OK, WATCH, BAD))
         return sorted(table, key=lambda r: history(r) == 0)
 
     @router.get("/api/flow/burndown")
