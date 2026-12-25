@@ -228,5 +228,8 @@ class Settings(BaseSettings):
     sprint_metrics_cave_sprint_id: int = 3024
     # /api/flow answers are kept this long (seconds): one dashboard asks the same thing dozens of times.
     flow_api_cache_seconds: int = 60
+    # Manual XmR limits for «not above usual» norms (metric key -> limit), when the process or a
+    # metric's definition changed. Raising a norm is Andrey's decision. JSON in env.
+    flow_baseline_overrides: dict[str, float] = {}
     # A user token to read the core-dino group dm-duty if the app refuses the bot (optional).
     sprint_metrics_dino_token: str = ""

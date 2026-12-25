@@ -201,7 +201,7 @@ def test_alert_tasks_tile_norm_steps() -> None:
         def tile(rows: list) -> dict:
             return fm.alert_tasks_tile(rows[-1], fm.Baseline(rows, rows[-1]))
         # 1. previous quarter's natural limit (2 + 2.66 x 1 = 4.7), not the last sprints (9, 11)
-        rows = [row("26 Q3 S1", 1), row("26 Q3 S2", 2), row("26 Q3 S3", 3),
+        rows = [row("26 Q3 S1", 1), row("26 Q3 S2", 2), row("26 Q3 S3", 3), row("26 Q3 S4", 2),
                 row("26 Q4 S1", 9), row("26 Q4 S2", 11), row("26 Q4 S3", 5, "active")]
         t = tile(rows)
         assert t["label"] == "5" and t["norm"] == "норма: до 4.7" and t["status"] == 1

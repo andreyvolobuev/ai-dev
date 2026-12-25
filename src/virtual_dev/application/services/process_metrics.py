@@ -407,12 +407,18 @@ def review_stats(
     blocking_by: Counter[str] = Counter()
     empty: list[dict[str, Any]] = []
     big_approvals = 0
+    merged_unreviewed = 0
     for r in reviews:
         created = _parse(r.created_at)
         if created is None:
             continue
         merged = _parse(r.merged_at)
         resp = _parse(r.first_response_at)
+        if resp is not None and resp > now:
+            resp = None  # a closed sprint is seen as at its end: a later answer did not exist yet
+        # Review speed is about MRs somebody reviewed: one merged by its author with no
+        # answer and no approval is counted by «Смержено без 2 апрувов», not by the speed.
+        unreviewed = merged is not None and resp is None and r.approvals == 0
         # A Draft is not ready: nobody owes it a review. Review clocks start
         # when the MR left Draft (last "marked as ready"), not when it was opened.
         draft = r.state == "opened" and is_draft(r.title, r.draft)
@@ -436,7 +442,10 @@ def review_stats(
             first_all.append(wait)
             if wait > REVIEW_FIRST_RESPONSE_WD:
                 waiting.append({**row, "wait_wd": round(wait, 1)})
-        if merged is not None:
+        if unreviewed:
+            merged_unreviewed += 1
+            no_review.append({**row, "approvals": r.approvals})
+        elif merged is not None:
             if resp is not None:
                 # From the later of readiness and the first response: a comment while the MR
                 # was still a Draft must not make the cycle longer than the merge time.
@@ -481,7 +490,8 @@ def review_stats(
     top = reviewer_count.most_common(1)
     return {
         "mr_total": len(reviews),
-        "mr_merged": merged_n,
+        "mr_merged": merged_n + merged_unreviewed,
+        "merged_unreviewed": merged_unreviewed,
         "first_response_p50": _quantile(first_all, 0.5),
         "first_response_p75": _quantile(first_all, 0.75),
         "first_response_p90": _quantile(first_all, 0.9),
@@ -496,6 +506,9 @@ def review_stats(
         "rounds_p75": _quantile(rounds, 0.75),
         "reviewer_side_p75": _quantile(reviewer_side, 0.75),
         "author_side_p75": _quantile(author_side, 0.75),
+        # Shares of the summed time: the P75 of the two parts do not add up to the merge P75.
+        "reviewer_share_pct": _pct(sum(reviewer_side), sum(reviewer_side) + sum(author_side)),
+        "author_share_pct": _pct(sum(author_side), sum(reviewer_side) + sum(author_side)),
         "size_p50": _quantile(sizes, 0.5),
         "size_p75": _quantile(sizes, 0.75),
         "size_big_pct": _pct(sum(1 for x in sizes if x > MR_BIG_LINES), len(sizes)),
@@ -506,7 +519,7 @@ def review_stats(
         "over4_pct": _pct(len([x for x in over4 if not x.get("open")]), merged_n),
         "no_review_count": len(no_review),
         "waiting_count": len(waiting),
-        "no_review_pct": _pct(len(no_review), merged_n),
+        "no_review_pct": _pct(len(no_review), merged_n + merged_unreviewed),
         "convention_pct": _pct(conv, comments),
         "comments": comments,
         "blocking_violations": len(blocking_viol),

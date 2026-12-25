@@ -63,13 +63,14 @@ from virtual_dev.application.services.sprint_metrics_extra import (
     is_zero_sp_work,
     work_days,
 )
+from virtual_dev.application.services.work_calendar import KNOWN_YEARS
 from virtual_dev.infrastructure.db.base import session_scope
 from virtual_dev.infrastructure.db.models import SprintMetricsRow
 
 _MSK = timezone(timedelta(hours=3))
 
 # Bump when the computation changes: closed sprints get recomputed once.
-METRICS_VERSION = 32
+METRICS_VERSION = 33
 FINAL_AFTER = timedelta(days=1)  # a closed sprint is recounted for a day, then frozen
 
 _REPORT_BUCKETS = (
@@ -367,6 +368,13 @@ class SprintMetricsCollector:
         process: dict[str, Any] = {}
         try:
             process = await self._process(sprint_raw, sprint, metrics, details, window, mrs if window else [])
+            # The production calendar is hardcoded: a year past it means wrong working days.
+            if window is not None and window[1].year > max(KNOWN_YEARS):
+                logger.error("sprint metrics: work calendar has no year {}, extend work_calendar.py",
+                             window[1].year)
+                failed.append("calendar")
+            if "bugs" not in process and window is not None:
+                failed.append("bugs")
             process["failed_sources"] = failed
         except Exception:
             logger.exception("sprint metrics: process part failed for {}", sprint.name)
@@ -410,7 +418,10 @@ class SprintMetricsCollector:
         if window is not None:
             out["retro"] = retro_items(self._retro, window=window, now=now, jira_url=self._jira_url)
             if self._gitlab is not None and mrs:
-                out["review"] = await self._reviews(mrs, now)
+                # A closed sprint is seen as at its end: MRs open then, with their age then.
+                at = now if active else min(now, datetime(window[1].year, window[1].month, window[1].day,
+                                                          23, 59, 59, tzinfo=_MSK))
+                out["review"] = await self._reviews(mrs, at)
         if window is not None:
             start_dt = datetime(window[0].year, window[0].month, window[0].day, tzinfo=_MSK)
             end_dt = datetime(window[1].year, window[1].month, window[1].day, tzinfo=_MSK) + timedelta(days=1)
@@ -850,7 +861,8 @@ class SprintMetricsCollector:
     def _intake(self, details: dict[str, Any], now: datetime, start: datetime | None) -> dict[str, Any]:
         fields = ["summary", "reporter", "created"]
         no_sprint = self._client.raw_search(
-            "project = DM AND issuetype != Epic AND sprint is EMPTY AND resolution = Unresolved AND created >= -90d", fields)
+            "project = DM AND issuetype != Epic AND sprint is EMPTY AND resolution = Unresolved AND created >= -90d",
+            fields, changelog=True)
         cave = (self._client.raw_search(f"sprint = {self._cave_sprint_id} AND resolution = Unresolved", fields)
                 if self._cave_sprint_id else [])
         return intake(no_sprint, cave, details, self._debt_raw, start=start or now, at=now,

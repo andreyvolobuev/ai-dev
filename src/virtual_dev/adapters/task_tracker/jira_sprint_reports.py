@@ -136,14 +136,18 @@ class JiraSprintReportClient:
                 out[issue["key"]] = self._to_detail(issue)
         return out
 
-    def raw_search(self, jql: str, fields: list[str], *, max_issues: int = 5000) -> list[dict[str, Any]]:
-        """Issues as Jira returns them, only the given fields (paged, no changelog)."""
+    def raw_search(self, jql: str, fields: list[str], *, max_issues: int = 5000,
+                   changelog: bool = False) -> list[dict[str, Any]]:
+        """Issues as Jira returns them, only the given fields (paged; changelog on request)."""
         out: list[dict[str, Any]] = []
         while len(out) < max_issues:
-            data = self._get("/rest/api/2/search", {
+            params = {
                 "jql": jql, "fields": ",".join(fields), "maxResults": 100,
                 "startAt": len(out), "validateQuery": "false",
-            })
+            }
+            if changelog:
+                params["expand"] = "changelog"
+            data = self._get("/rest/api/2/search", params)
             issues = data.get("issues") or []
             out.extend(issues)
             if not issues or len(out) >= int(data.get("total") or 0):

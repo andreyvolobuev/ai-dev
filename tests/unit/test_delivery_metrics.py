@@ -94,8 +94,8 @@ def test_bugs_prod_and_qa() -> None:
     }
     r = bugs(found, start=start, end=end, now=end, jira_url="j")
     assert r["prod"] == 2 and r["prod_urgent"] == 1 and r["qa"] == 1
-    # BOTS-1 is still open: its age at the sprint's end is a lower bound of the fix time.
-    assert r["closed"] == 1 and r["fix_wd_median"] == 3.8 and (r["fix_n"], r["fix_open"]) == (2, 1)
+    # Fix time counts only bugs fixed in the sprint; BOTS-1 is open and stays out of it.
+    assert r["closed"] == 1 and r["fix_wd_median"] == 1.0 and (r["fix_n"], r["fix_open"]) == (1, 1)
     assert r["open"] == 1 and r["open_list"][0]["key"] == "BOTS-1"
     assert {x["key"]: x["where"] for x in r["list"]} == {"DM-1": "прод", "BOTS-1": "прод", "DM-2": "QA"}
 
@@ -484,5 +484,33 @@ def test_intake_way_into_the_process() -> None:
                                        "resolutiondate": "2026-12-15T00:00:00.000+0000"}}]
     r = intake(no_sprint, cave, details, debt, start=start, at=at, jira_url="j")
     assert (r["no_sprint"], r["cave_open"], r["cave_age_p85"]) == (1, 1, 10.0)
-    assert (r["estimate_lag_p85"], r["sup_lead_p85"]) == (11.0, 14.0)
+    # One object each: a percentile of fewer than 5 is noise, no value; n is kept.
+    assert (r["estimate_lag_p85"], r["sup_lead_p85"]) == (None, None)
+    assert (r["estimate_lag_n"], r["sup_lead_n"]) == (1, 1)
     assert r["no_sprint_list"][0]["url"] == "j/browse/DM-1"
+
+
+def test_intake_counts_only_tasks_that_never_had_a_sprint() -> None:
+    from virtual_dev.application.services.delivery_metrics import intake
+    at = datetime(2026, 12, 20, tzinfo=MSK)
+    never = {"key": "DM-1", "fields": {"summary": "a", "created": "2026-12-01T10:00:00.000+0300"}}
+    removed = {"key": "DM-2", "fields": {"summary": "b", "created": "2026-12-01T10:00:00.000+0300"},
+               "changelog": {"histories": [{"items": [{"field": "Sprint", "fromString": "DM. Пещера",
+                                                       "toString": ""}]}]}}
+    r = intake([never, removed], [], {}, [], start=at, at=at, jira_url="j")
+    assert (r["no_sprint"], r["no_sprint_removed"]) == (1, 1)
+
+
+def test_open_at_sprint_end() -> None:
+    from virtual_dev.adapters.vcs.gitlab_activity import as_of, open_at
+    from virtual_dev.application.services.sprint_metrics import MergeRequestInfo
+    end = "2026-12-13T23:59:59.999"
+    m = MergeRequestInfo("a", "g/r", 1, "t", "b", "", "2026-12-01T10:00:00Z", "merged", "u",
+                         merged_at="2026-12-20T10:00:00Z")
+    assert open_at(m, end) and as_of(m, end).state == "opened" and not as_of(m, end).merged_at
+    early = MergeRequestInfo("a", "g/r", 2, "t", "b", "", "2026-12-01T10:00:00Z", "merged", "u",
+                             merged_at="2026-12-05T10:00:00Z")
+    closed = MergeRequestInfo("a", "g/r", 3, "t", "b", "", "2026-12-01T10:00:00Z", "closed", "u",
+                              closed_at="2026-12-10T10:00:00Z")
+    later = MergeRequestInfo("a", "g/r", 4, "t", "b", "", "2026-12-15T10:00:00Z", "opened", "u")
+    assert not open_at(early, end) and not open_at(closed, end) and not open_at(later, end)

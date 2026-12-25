@@ -25,6 +25,21 @@ _NOT_CODE_RE = re.compile(
     re.IGNORECASE,
 )
 
+def open_at(m: MergeRequestInfo, at: str) -> bool:
+    """Was the MR open at ``at`` (ISO prefix): created before, merged and closed after."""
+    if not m.created_at or m.created_at[:23] > at:
+        return False
+    if m.merged_at and m.merged_at[:23] <= at:
+        return False
+    return not (m.closed_at and m.closed_at[:23] <= at)
+
+
+def as_of(m: MergeRequestInfo, at: str) -> MergeRequestInfo:
+    """The MR as it was at ``at``: open (Draft is today's flag, the past one is unknown)."""
+    from dataclasses import replace
+    return replace(m, state="opened", merged_at="", closed_at="")
+
+
 class GitlabActivityClient:
     def __init__(self, *, url: str, token: str = "", session: requests.Session | None = None) -> None:
         self._base = url.rstrip("/")
@@ -48,9 +63,13 @@ class GitlabActivityClient:
                 closed_in = m.state == "closed" and lo <= m.created_at[:23] <= hi
                 if merged_in or closed_in or (include_open and m.state == "opened"):
                     seen[m.url] = m
-            if include_open:
-                for m in self._list({"author_username": author, "state": "opened"}):
+                elif not include_open and open_at(m, hi):
+                    seen[m.url] = as_of(m, hi)
+            for m in self._list({"author_username": author, "state": "opened"}):
+                if include_open:
                     seen[m.url] = m
+                elif m.url not in seen and m.created_at[:23] <= hi:
+                    seen[m.url] = m  # still open now: it was open at the sprint's end too
         return list(seen.values())
 
     def open_in_groups(self, groups: tuple[str, ...] | list[str]) -> list[MergeRequestInfo]:
@@ -92,6 +111,7 @@ class GitlabActivityClient:
                     project_id=int(m.get("project_id") or 0),
                     draft=bool(m.get("draft") or m.get("work_in_progress")),
                     updated_at=str(m.get("updated_at") or ""),
+                    closed_at=str(m.get("closed_at") or "") if m.get("state") == "closed" else "",
                 ))
             if len(items) < 100:
                 return out

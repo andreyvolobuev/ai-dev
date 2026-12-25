@@ -146,6 +146,16 @@ def bug_kind(d: IssueDetail) -> str:
     return ""
 
 
+def _q85(values: list[float]) -> float | None:
+    if not values:
+        return None
+    vs = sorted(values)
+    pos = 0.85 * (len(vs) - 1)
+    lo = int(pos)
+    hi = min(lo + 1, len(vs) - 1)
+    return round(vs[lo] + (vs[hi] - vs[lo]) * (pos - lo), 1)
+
+
 def bugs(
     found: dict[str, IssueDetail], *, start: datetime, end: datetime, now: datetime, jira_url: str,
     sprint_id: int | None = None,
@@ -167,16 +177,15 @@ def bugs(
             "created": d.created.astimezone(MSK).strftime("%Y-%m-%d") if d.created else "",
             "sp": d.story_points,
         }
+        if d.resolved is not None and d.created is not None:
+            row["fix_wd"] = _wd_between(d.created, d.resolved)
+        if (kind == "prod" and d.resolved is not None and d.created is not None
+                and start <= d.resolved < end):
+            # Fix time of prod bugs fixed in the sprint, creation -> fix: final once the
+            # sprint closes. Still open ones are in «Открытые баги прода» with their age.
+            fix_wd.append(row["fix_wd"])
         if d.created is not None and start <= d.created < end:
-            if d.resolved is not None:
-                row["fix_wd"] = _wd_between(d.created, d.resolved)
-                if kind == "prod":
-                    # Fix time of bugs that appeared in the sprint: closing an old
-                    # bug from the backlog says nothing about how fast we fix.
-                    fix_wd.append(row["fix_wd"])
-            elif kind == "prod":
-                # Still open: its age so far is a lower bound of the fix time.
-                fix_wd.append(_wd_between(d.created, max(d.created, min(now, end))))
+            if d.resolved is None and kind == "prod":
                 fix_open += 1
             created.append(row)
             if kind == "prod":
@@ -204,6 +213,7 @@ def bugs(
         "fix_n": len(fix_wd),
         "fix_open": fix_open,
         "open": len(open_now),
+        "open_age_p85": _q85([x["age_wd"] for x in open_now]),
         "list": sorted(created, key=lambda x: x["created"], reverse=True),
         "open_list": sorted(open_now, key=lambda x: -x["age_wd"]),
     }
@@ -272,7 +282,12 @@ def burndown_evenness(
         day = max(day, first)
         if day > last and day not in days:
             days.append(day)  # the sprint is closed on the Monday after its last day, on the daily
-        per_day[day] += o.sp_current if o.sp_current is not None else (o.sp_initial or 0.0)
+        # One SP basis with «План и факт» (_accumulate): the plan at its start estimate,
+        # a mid-sprint addition at its estimate at the close.
+        if o.planned:
+            per_day[day] += o.sp_initial or 0.0
+        else:
+            per_day[day] += o.sp_current if o.sp_current is not None else (o.sp_initial or 0.0)
     days.sort()
     if not planned_sp or not days:
         return {"max_pct": None, "max_day": "", "days": []}
@@ -472,6 +487,19 @@ def debt_backlog(raw: list[dict[str, Any]], at: datetime, since: datetime | None
 
 
 # ------------------------------------------------------------ intake (N5)
+PERCENTILE_MIN_OBJECTS = 5
+
+
+def _ever_in_sprint(issue: dict[str, Any]) -> bool:
+    """Did the Sprint field ever have a value (changelog of the issue)."""
+    for h in ((issue.get("changelog") or {}).get("histories") or []):
+        for item in h.get("items") or []:
+            if str(item.get("field") or "").lower() == "sprint" and (item.get("from") or item.get("fromString")
+                                                                     or item.get("to") or item.get("toString")):
+                return True
+    return False
+
+
 def intake(
     no_sprint_raw: list[dict[str, Any]], cave_raw: list[dict[str, Any]], details: dict[str, IssueDetail],
     debt_raw: list[dict[str, Any]], *, start: datetime, at: datetime, jira_url: str,
@@ -484,8 +512,14 @@ def intake(
     ``sup_lead_p85``: days from creation to close of dmp-sup closed in the sprint.
     """
     no_sprint = []
+    removed = 0
     for issue in no_sprint_raw:
         f = issue.get("fields") or {}
+        # Taken out of the cave or DM. TODO to be estimated later is fine (Andrey, 25.12):
+        # the violation is a task that never had a sprint - filed around the template.
+        if _ever_in_sprint(issue):
+            removed += 1
+            continue
         no_sprint.append({"key": issue.get("key"), "title": f.get("summary") or "",
                           "reporter": (f.get("reporter") or {}).get("name") or "",
                           "created": (f.get("created") or "")[:10],
@@ -504,11 +538,15 @@ def intake(
             lead.append((r - c).total_seconds() / 86400)
     return {
         "no_sprint": len(no_sprint),
+        "no_sprint_removed": removed,
+        "estimate_lag_n": len(lag),
+        "sup_lead_n": len(lead),
         "no_sprint_list": sorted(no_sprint, key=lambda x: x["created"], reverse=True),
         "cave_open": len(cave_ages),
         "cave_age_p85": _p85(cave_ages),
-        "estimate_lag_p85": _p85(lag),
-        "sup_lead_p85": _p85(lead),
+        # A percentile of fewer than PERCENTILE_MIN_OBJECTS objects is noise: no value.
+        "estimate_lag_p85": _p85(lag) if len(lag) >= PERCENTILE_MIN_OBJECTS else None,
+        "sup_lead_p85": _p85(lead) if len(lead) >= PERCENTILE_MIN_OBJECTS else None,
     }
 
 
@@ -610,9 +648,14 @@ def flow_times(
     returned = done_n = 0
     wait_days = cycle_days = 0.0
     sprint: list[tuple[str, IssueDetail]] = []
+    waits: list[dict[str, Any]] = []
     for o in outcomes:
         d = details.get(o.key)
         if d is None or o.outcome == "removed":
+            continue
+        # One rule for cycle, age, WIP and returns: 0 SP work that lives as long as the issue
+        # it serves (QA, analytics, duty, containers) is not a work item of the flow.
+        if any(lb in d.labels for lb in CYCLE_SKIP_LABELS):
             continue
         who = o.assignee or UNASSIGNED_LOGIN
         if who != UNASSIGNED_LOGIN:
@@ -624,8 +667,7 @@ def flow_times(
         if o.outcome == "done":
             done_n += 1
             returned += d.returns > 0
-            zero_sp_work = any(lb in d.labels for lb in CYCLE_SKIP_LABELS)
-            if began is not None and d.resolved is not None and d.resolved >= began and not zero_sp_work:
+            if began is not None and d.resolved is not None and d.resolved >= began:
                 # Cycle time (Kanban Guide): first In Progress -> Done, working days.
                 c = _wd_between(began, d.resolved)
                 cycle.append(c)
@@ -649,7 +691,11 @@ def flow_times(
                     spent[g].append(v)
             # Waiting (Waiting For Response, Blocked) within the cycle: work vs waits.
             if began is not None:
-                wait_days += sum(v for g, v in per.items() if g == WAIT_GROUP)
+                w = sum(v for g, v in per.items() if g == WAIT_GROUP)
+                wait_days += w
+                if w > 0:
+                    waits.append({"key": d.key, "title": d.summary, "assignee": who,
+                                  "wait_wd": round(w, 1)})
                 cycle_days += sum(v for g, v in per.items() if g in FLOW_GROUPS or g == WAIT_GROUP)
         elif group_status(status_at(d, upto)) in FLOW_GROUPS:
             since = began or d.created
@@ -680,6 +726,8 @@ def flow_times(
         "cycle_n": len(cycle),
         "no_return_pct": round(100.0 * (done_n - returned) / done_n, 1) if done_n else None,
         "wait_pct": round(100.0 * wait_days / cycle_days, 1) if cycle_days else None,
+        # The wait is usually made by 1-3 issues: who they are.
+        "waiting": sorted(waits, key=lambda x: -x["wait_wd"]),
     }
 
 

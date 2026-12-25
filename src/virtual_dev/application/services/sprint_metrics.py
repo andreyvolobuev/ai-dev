@@ -78,6 +78,7 @@ class MergeRequestInfo:
     project_id: int = 0
     draft: bool = False  # Draft/WIP right now: not ready, nobody owes it a review
     updated_at: str = ""  # ISO, last activity
+    closed_at: str = ""  # ISO, closed without merge
 
 
 @dataclass(frozen=True)

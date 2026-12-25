@@ -327,7 +327,7 @@ def test_median_tiles_colour_volumes_by_ratio_and_show_trend() -> None:
             for i, v in enumerate([10, 10, 10, 12, 13, 14])]
     t = {x["metric"]: x for x in median_tiles(pipe, proc)}
     assert t["План на старте"]["status"] == 2
-    assert t["План на старте"]["norm"] == "×2.1 от закрытого, норма: до ×1.1"
+    assert t["План на старте"]["norm"] == "×2.1 с влётами от закрытого, норма: до ×1.1"
     assert t["Закрыто всего"]["status"] == 2 and t["Закрыто всего"]["norm"] == "48% плана, норма: от 90%"
     assert t["Закрыто из плана"]["status"] == 0  # 40 of 43 closed came from the plan
     assert t["Выполнение плана"]["status"] == 2 and t["Выполнение плана"]["label"] == "44%"
@@ -390,20 +390,29 @@ def test_baseline_is_previous_quarter_natural_limit() -> None:
         return SimpleNamespace(name=name, state=state, process_json={"bugs": {"prod": bugs}},
                                developers_json=[], unplanned_json=[], sprint_id=name)
 
-    rows = [row("26 Q3 S1", 1), row("26 Q3 S2", 2), row("26 Q3 S3", 3),
+    rows = [row("26 Q3 S1", 1), row("26 Q3 S2", 2), row("26 Q3 S3", 3), row("26 Q3 S4", 2),
             row("26 Q4 S1", 9), row("26 Q4 S2", 11), row("26 Q4 S3", 7, "active")]
     orig, orig_p = fm.process_row, fm.pipeline_row
     fm.process_row = lambda r: {"bugs_prod": r.process_json["bugs"]["prod"]}
     fm.pipeline_row = lambda r, *_: {}
     try:
         b = fm.Baseline(rows, rows[-1])
-        # XmR upper limit of Q3: mean 2 + 2.66 x average moving range 1 = 4.7.
-        assert b.value("bugs_prod") == 4.7 and b.norm("bugs_prod") == "до 4.7"
+        # XmR upper limit of Q3: mean 2 + 2.66 x average moving range 1 = 4.7; a counter: «до 4».
+        assert b.value("bugs_prod") == 4 and b.norm("bugs_prod") == "до 4"
         assert b.status(7, "bugs_prod") == 2 and b.status(5, "bugs_prod") == 1 and b.status(4, "bugs_prod") == 0
-        # The limit cannot grow from quarter to quarter: the lower of Q2 and Q3.
-        rows2 = [row("26 Q2 S1", 1), row("26 Q2 S2", 1), *rows]
+        # Running sprint: no pro-rating; red only once above the whole-sprint limit, else grey.
+        assert b.status(3, "bugs_prod", running=True) is None and b.status(6, "bugs_prod", running=True) == 2
+        # The limit cannot grow: the lowest over all past quarters with at least 4 sprints.
+        rows2 = [row("26 Q2 S1", 1), row("26 Q2 S2", 1), row("26 Q2 S3", 1), row("26 Q2 S4", 1), *rows]
         assert fm.Baseline(rows2, rows2[-1]).value("bugs_prod") == 1
+        # A quarter with fewer than 4 sprints does not set the norm.
+        rows3 = [row("26 Q2 S1", 0), *rows]
+        assert fm.Baseline(rows3, rows3[-1]).value("bugs_prod") == 4
+        # A manual override wins.
+        fm.BASELINE_OVERRIDES["bugs_prod"] = 6
+        assert fm.Baseline(rows, rows[-1]).value("bugs_prod") == 6
     finally:
+        fm.BASELINE_OVERRIDES.pop("bugs_prod", None)
         fm.process_row, fm.pipeline_row = orig, orig_p
 
 
@@ -502,3 +511,18 @@ def test_who_holds_the_mr() -> None:
         note("c", "approved this merge request", "2026-12-10T10:00:00+03:00", True),  # -> author merges
     ])
     assert (r.reviewer_wd, r.author_wd, r.rounds) == (2.0, 2.0, 1)
+
+
+def test_review_speed_skips_mrs_merged_without_review() -> None:
+    from datetime import UTC, datetime
+
+    from virtual_dev.application.services.process_metrics import ReviewInfo, review_stats
+    now = datetime(2026, 12, 20, tzinfo=UTC)
+    self_merged = ReviewInfo(author="a", repo="g/r", iid=1, title="x", url="u1", state="merged",
+                             created_at="2026-12-14T10:00:00Z", merged_at="2026-12-14T10:01:00Z")
+    reviewed = ReviewInfo(author="a", repo="g/r", iid=2, title="y", url="u2", state="merged",
+                          created_at="2026-12-14T10:00:00Z", merged_at="2026-12-16T10:00:00Z",
+                          first_response_at="2026-12-15T10:00:00Z")
+    reviewed.approvals = 2
+    r = review_stats([self_merged, reviewed], now=now)
+    assert r["merged_unreviewed"] == 1 and r["merge_n"] == 1 and r["no_review_count"] == 1
