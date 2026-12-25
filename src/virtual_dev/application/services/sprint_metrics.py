@@ -45,6 +45,14 @@ KIND_LABELS = {"dmp-bus": "bus", "dmp-tech": "tech", "dmp-sup": "sup"}
 # Duty shift task (one per shift, hours for small things without their own
 # task). Not sprint work: kept out of plan/fact, its hours go to logged_duty_h.
 DUTY_LABEL = "dm-duty"
+# Container tasks opened every sprint (team review, support of one person): hours go there,
+# but they are not sprint work - no intake, DoR, carry, WIP or lead-time rules.
+CONTAINER_LABEL = "dm-container"
+NOT_SPRINT_WORK = (DUTY_LABEL, CONTAINER_LABEL)
+
+
+def not_sprint_work(labels) -> bool:
+    return any(lb in labels for lb in NOT_SPRINT_WORK)
 
 
 @dataclass(frozen=True)
@@ -144,6 +152,9 @@ class IssueOutcome:
     sprints_count: int
     tool: str = ""  # component-instrument (Krusenstern, Rainbow, ... , Боты)
     priority: str = ""
+    # Team sprints in a row the issue has been in, ending with this one (the two-carry rule).
+    carry_streak: int = 1
+    started: bool = False  # ever left To Do (In Progress, review, test, waiting)
 
 
 @dataclass
@@ -312,6 +323,11 @@ def compute_sprint_metrics(
 
     issues: list[IssueOutcome] = []
     seen: set[str] = set()
+    # Team sprints up to and including this one, oldest first.
+    order = [sid for sid, ref in sorted(team_sprints.items(), key=lambda kv: (kv[1].start is None, kv[1].start, kv[0]))
+             if sid == sprint.id or _before(ref, sprint)]
+    if sprint.id not in order:
+        order.append(sprint.id)
     for bucket, outcome in buckets:
         for entry in report.get(bucket) or []:
             key = entry.get("key")
@@ -319,7 +335,7 @@ def compute_sprint_metrics(
                 continue
             seen.add(key)
             detail = details.get(key, IssueDetail(key=key))
-            if DUTY_LABEL in detail.labels:
+            if not_sprint_work(detail.labels):
                 continue
             earlier_team_sprints = [
                 sid for sid in detail.sprint_ids
@@ -328,6 +344,11 @@ def compute_sprint_metrics(
             ]
             team_sprint_ids = {sid for sid in detail.sprint_ids if sid in team_sprints}
             team_sprint_ids.add(sprint.id)
+            streak = 0
+            for sid in reversed(order):
+                if sid not in team_sprint_ids:
+                    break
+                streak += 1
             issues.append(IssueOutcome(
                 key=key,
                 summary=entry.get("summary") or detail.summary,
@@ -344,6 +365,8 @@ def compute_sprint_metrics(
                 sprints_count=len(team_sprint_ids),
                 tool=tool_of(detail),
                 priority=detail.priority,
+                carry_streak=max(streak, 1),
+                started=_started(detail),
             ))
 
     by_dev: dict[str, DevMetrics] = {}
@@ -367,6 +390,16 @@ def compute_sprint_metrics(
     for dev in developers:
         _finalize(dev)
     return SprintMetrics(sprint=sprint, developers=developers, issues=issues)
+
+
+_NOT_STARTED = {"to do", "open", "backlog", "selected for development", "new", "reopened"}
+
+
+def _started(d: IssueDetail) -> bool:
+    """Has the issue ever left To Do: the two-carry rule is about work nobody started."""
+    if d.in_progress_at is not None or (d.status and d.status.strip().lower() not in _NOT_STARTED):
+        return True
+    return any((to or "").strip().lower() not in _NOT_STARTED for _ts, _from, to in d.status_changes)
 
 
 def _before(a: SprintRef, b: SprintRef) -> bool:

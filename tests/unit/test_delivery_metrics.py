@@ -424,7 +424,7 @@ def test_mr_hygiene_old_or_closed_task() -> None:
            mr(4, "fresh", 2, branch="dm-4-x")]
     rows = mr_hygiene(mrs, {"DM-1": False, "DM-2": True, "DM-4": False}, now=now, stale_days=30)
     assert [r["url"] for r in rows] == ["u3", "u2"]
-    assert rows[0]["why"] == "старше 30 дн." and rows[1]["why"] == "задача закрыта"
+    assert rows[0]["why"] == "без задачи, старше 30 дн." and rows[1]["why"] == "задача закрыта"
 
 
 def test_evenness_counts_the_closing_monday() -> None:

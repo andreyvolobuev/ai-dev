@@ -35,6 +35,7 @@ from datetime import date, datetime, timedelta
 
 from virtual_dev.application.services.sprint_metrics import (
     DUTY_LABEL,
+    not_sprint_work,
     TEAM_LOGIN,
     UNASSIGNED_LOGIN,
     DevMetrics,
@@ -135,6 +136,7 @@ def enrich(
     full_end: date | None = None,
     covered_end: date | None = None,
     dor_full_since: date | None = None,
+    mr_stale_days: int = 30,
 ) -> list[UnplannedItem]:
     """``window`` is what already happened (worklogs, MRs); ``full_end`` is the
     sprint's last day (capacity); ``covered_end`` is the last day whose hours
@@ -319,6 +321,11 @@ def enrich(
         elif own:
             field, kind = "mr_not_in_sprint", "mr_not_in_sprint"
         else:
+            # One place per MR: an open Draft is not finished work yet, and an open MR older
+            # than mr_stale_days is in the duty's «Брошенные MR» (marked «без задачи»).
+            if not mr.merged_at and (mr.draft
+                                     or _age_days(mr.created_at, end) > mr_stale_days):
+                continue
             field, kind = "mr_no_task", "mr_no_task"
         foreign_repo = mr.repo.split("/")[0] not in own_groups
         for dev in both(mr.author):
@@ -368,6 +375,13 @@ def enrich(
 ZERO_SP_LABELS = ("analytics", "dm-qa", "dm-duty")
 
 
+def _age_days(created_at: str | None, on: date) -> int:
+    try:
+        return (on - date.fromisoformat(str(created_at)[:10])).days
+    except ValueError:
+        return 0
+
+
 def is_zero_sp_work(labels: tuple[str, ...] | list[str]) -> bool:
     return any(lb in labels for lb in ZERO_SP_LABELS)
 
@@ -375,8 +389,8 @@ def is_zero_sp_work(labels: tuple[str, ...] | list[str]) -> bool:
 def _dor_problems(detail: IssueDetail, issue: IssueOutcome, *, full: bool = False) -> list[str]:
     """DoR of a sprint issue. ``full``: the whole DoR of Jira Structure 925 (column DoR),
     from the sprint set by ``sprint_metrics_dor_full_since``; before - the short one."""
-    if DUTY_LABEL in detail.labels:
-        return []  # the duty shift task: no epic, component or estimate by design
+    if not_sprint_work(detail.labels):
+        return []  # the duty shift task or a container: no epic, component or estimate by design
     problems: list[str] = []
     sp = issue.sp_initial if issue.sp_initial is not None else detail.story_points
     if not sp and detail.issuetype != "Epic" and not is_zero_sp_work(detail.labels):

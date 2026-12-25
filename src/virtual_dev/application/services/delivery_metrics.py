@@ -29,6 +29,7 @@ from typing import Any
 
 from virtual_dev.application.services.sprint_metrics import (
     DUTY_LABEL,
+    not_sprint_work,
     UNASSIGNED_LOGIN,
     IssueDetail,
     IssueOutcome,
@@ -260,7 +261,7 @@ def burndown_evenness(
         d += timedelta(days=1)
     per_day: dict[date, float] = defaultdict(float)
     for o in outcomes:
-        if o.outcome != "done" or DUTY_LABEL in (details.get(o.key) or IssueDetail(key=o.key)).labels:
+        if o.outcome != "done" or not_sprint_work((details.get(o.key) or IssueDetail(key=o.key)).labels):
             continue
         det = details.get(o.key)
         if det is None or det.resolved is None:
@@ -304,7 +305,7 @@ def backlog_depth(ready: dict[str, IssueDetail], velocities: list[float],
             else:
                 fresh[k] = d
         ready = fresh
-    sp = round(sum(d.story_points or 0.0 for d in ready.values() if DUTY_LABEL not in d.labels), 1)
+    sp = round(sum(d.story_points or 0.0 for d in ready.values() if not not_sprint_work(d.labels)), 1)
     vel = [v for v in velocities[-3:] if v is not None]
     avg = round(sum(vel) / len(vel), 1) if vel else None
     by_tool: dict[str, float] = defaultdict(float)
@@ -562,7 +563,7 @@ WAIT_GROUP = "Ожидание"
 CYCLE_SMALL_SP = 2.0  # cycle time is split into small (up to 2 SP) and big issues
 # 0 SP work that lives as long as the issue it serves (QA of a dev task, analytics, a duty
 # shift): it would make «small issues» look slow, so it is not in the cycle time.
-CYCLE_SKIP_LABELS = ("dm-qa", "analytics", "dm-duty")
+CYCLE_SKIP_LABELS = ("dm-qa", "analytics", "dm-duty", "dm-container")
 
 
 def _quantile_or_none(values: list[float], q: float) -> float | None:
@@ -701,6 +702,8 @@ def mr_hygiene(mrs: list[Any], closed: dict[str, bool], *, now: datetime, stale_
             continue
         upd = _parse(m.updated_at)
         why = []
+        if not keys:
+            why.append("без задачи")
         if tasks_closed:
             why.append("задача закрыта")
         if age > stale_days:

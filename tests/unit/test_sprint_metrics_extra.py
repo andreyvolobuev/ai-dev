@@ -214,3 +214,15 @@ def test_added_without_urgency_counts_even_if_taken_out() -> None:
     )
     assert [i.key for i in items if i.kind == "added_unjustified"] == ["DM-4"]
     assert next(d for d in m.developers if d.assignee == "bob").added_unjustified == 1
+
+
+def test_open_mr_without_task_lives_in_one_place() -> None:
+    mrs = [
+        MergeRequestInfo("bob", "sd-data-mining/rainbow", 6, "fresh", "x", "", "2026-11-20T10:00:00Z", "opened", "u6"),
+        MergeRequestInfo("bob", "sd-data-mining/rainbow", 7, "draft", "x", "", "2026-11-20T10:00:00Z", "opened", "u7", draft=True),
+        MergeRequestInfo("bob", "sd-data-mining/rainbow", 8, "old", "x", "", "2026-09-01T10:00:00Z", "opened", "u8"),
+    ]
+    m = compute_sprint_metrics(S, REPORT, DETAILS, {4: S})
+    items = enrich(m, window=WINDOW, details=DETAILS, period_issues=PERIOD, merge_requests=mrs,
+                   absences=None, team=["alice", "bob"], own_groups=("sd-data-mining",), jira_url="https://jira")
+    assert [i.key for i in items if i.kind == "mr_no_task"] == ["!6"]

@@ -68,3 +68,22 @@ def test_balance_bars_fact_and_norm() -> None:
     assert out[0] == {"row": "Факт", "bus": 21, "sup": 20, "tech": 48, "other": 11.0}
     assert out[1] == {"row": "Норма", "bus": 50.0, "sup": 30.0, "tech": 20.0, "other": 0.0}
     assert balance_bars({"bus_pct": None}) == []
+
+
+def test_two_carry_rule_counts_only_untouched_issues():
+    from types import SimpleNamespace
+    from virtual_dev.presentation.web.flow_metrics import carried_untouched
+    row = SimpleNamespace(issues_json=[
+        {"key": "A", "carry_streak": 3, "started": False, "outcome": "not_done"},
+        {"key": "B", "carry_streak": 4, "started": True, "outcome": "not_done"},
+        {"key": "C", "carry_streak": 3, "started": False, "outcome": "done"},
+        {"key": "D", "carry_streak": 2, "started": False, "outcome": "not_done"},
+        {"key": "E", "carry_streak": 5, "started": False, "outcome": "not_done"},
+    ])
+    assert [i["key"] for i in carried_untouched(row)] == ["E", "A"]
+
+
+def test_container_label_is_not_sprint_work():
+    from virtual_dev.application.services.sprint_metrics import not_sprint_work
+    assert not_sprint_work(("dm-container",)) and not_sprint_work(["dm-duty"])
+    assert not not_sprint_work(("dm-qa",))

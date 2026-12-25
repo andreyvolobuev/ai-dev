@@ -809,6 +809,15 @@ CUMULATIVE_TILES = (
 
 
 CARRY_LIMIT_SPRINTS = 3  # «правило двух переносов»: the third sprint is a violation
+def carried_untouched(row: SprintMetricsRow) -> list[dict[str, Any]]:
+    """The two-carry rule: issues of the sprint, not closed, never started, in team sprints
+    CARRY_LIMIT_SPRINTS times in a row or longer (ending with this one). Longest first."""
+    out = [i for i in row.issues_json or []
+           if (i.get("carry_streak") or 0) >= CARRY_LIMIT_SPRINTS and not i.get("started")
+           and i.get("outcome") not in ("done", "removed", "done_elsewhere")]
+    return sorted(out, key=lambda x: -(x.get("carry_streak") or 0))
+
+
 TAIL_DAYS = 2  # last working days of the sprint for «Закрыто в последние 2 дня»
 TAIL_NORM_PCT = 30.0  # an even close gives ~20% (2 of 10 days), plus the closing Monday
 TAIL_WATCH_PCT = 45.0
@@ -984,11 +993,12 @@ def sprint_kpi(rows: list[SprintMetricsRow], cur: SprintMetricsRow) -> list[dict
         if running:
             row["status_text"] = "идёт"
         out.append(row)
-    third = [i for i in cur.issues_json or [] if (i.get("sprints_count") or 0) >= CARRY_LIMIT_SPRINTS
-             and i.get("outcome") != "removed"]
+    third = carried_untouched(cur)
     out.append(_row("Ведение спринта", "Задачи в 3-м спринте и дольше", len(third), "шт", "0", _zero(len(third)),
-                    "Задачи спринта, которые переносятся уже третий спринт подряд и больше. По правилам после "
-                    "двух переносов оценка обнуляется и задача уходит в DM. TODO. Список внизу"))
+                    "Не начатые задачи (ни разу не уходили из To Do), которые стоят в спринтах уже третий спринт "
+                    "подряд и дольше: правило двух переносов - оценка обнуляется, задача уходит в DM. TODO. "
+                    "Начатую и не успевшую задачу правило не трогает: это ошибка оценки. Закрытые не считаются. "
+                    "Список внизу"))
     est = proc.get("estimate") or {}
     if est.get("closed"):
         # Fact = hours logged / 6: with time not fully logged the estimate looks too big.
@@ -1091,7 +1101,8 @@ def sprint_kpi(rows: list[SprintMetricsRow], cur: SprintMetricsRow) -> list[dict
                     "0", _zero(rv.get("blocking_violations")),
                     "Blocking закрыл не его автор или MR смержен с открытым blocking"))
     out.append(_row("Код-ревью", "MR без задачи в названии или ветке", t.get("mr_no_task"), "шт", "0",
-                    _zero(t.get("mr_no_task")), "Правило: каждый MR привязан к своей задаче DM/BOTS. Список внизу"))
+                    _zero(t.get("mr_no_task")), "Правило: каждый MR привязан к своей задаче DM/BOTS. Считаются смерженные в спринте и открытые "
+                    "не Draft моложе месяца. Открытые старше месяца - в «Брошенных MR» на вкладке Дежурство. Список внизу"))
     # -- production and duty ------------------------------------------------
     base = Baseline(rows, cur)
 
@@ -1818,10 +1829,9 @@ def build_router(factory: async_sessionmaker[AsyncSession], cache_seconds: float
             "no_sprint": (proc.get("intake") or {}).get("no_sprint_list") or [],
             "third_sprint": [
                 {"key": i.get("key"), "title": i.get("summary"), "assignee": i.get("assignee"),
-                 "status": i.get("status"), "sprints": i.get("sprints_count"), "sp": i.get("sp_initial"),
+                 "status": i.get("status"), "sprints": i.get("carry_streak"), "sp": i.get("sp_initial"),
                  "url": f"{jira_url}/browse/{i.get('key')}"}
-                for i in sorted(cur.issues_json or [], key=lambda x: -(x.get("sprints_count") or 0))
-                if (i.get("sprints_count") or 0) >= CARRY_LIMIT_SPRINTS and i.get("outcome") != "removed"
+                for i in carried_untouched(cur)
             ],
         }
         if kind not in sources:

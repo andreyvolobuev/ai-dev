@@ -27,7 +27,9 @@ from datetime import UTC, date, datetime, timedelta, timezone
 from typing import Any
 
 from virtual_dev.application.services.sprint_metrics import (
+    CONTAINER_LABEL,
     DUTY_LABEL,
+    not_sprint_work,
     UNASSIGNED_LOGIN,
     IssueDetail,
     IssueOutcome,
@@ -38,7 +40,7 @@ URGENT_PRIORITIES = ("Blocker", "Critical")
 SUP_LABEL = "dmp-sup"
 RETRO_LABEL = "retro-action-item"
 # QA tasks enter a running sprint by design (agreed Dec 2026): not a scope violation.
-SCOPE_EXEMPT_LABELS = ("dm-qa", "analytics", DUTY_LABEL)  # the duty shift task is added on its first day
+SCOPE_EXEMPT_LABELS = ("dm-qa", "analytics", DUTY_LABEL, CONTAINER_LABEL)  # the duty shift task is added on its first day
 # A mid-sprint addition is legal only if urgent AND approved on the daily by the
 # team lead or the tech lead with this label (rule since Dec 2026).
 APPROVED_LABEL = "dm-tl-approved"
@@ -197,7 +199,7 @@ def stale_issues(
 ) -> list[dict[str, Any]]:
     out = []
     for d in details.values():
-        if d.status not in ACTIVE_STATUSES or DUTY_LABEL in d.labels:
+        if d.status not in ACTIVE_STATUSES or not_sprint_work(d.labels):
             continue
         last = d.last_activity or d.in_progress_at
         if last is None:

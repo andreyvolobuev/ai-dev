@@ -69,7 +69,7 @@ from virtual_dev.infrastructure.db.models import SprintMetricsRow
 _MSK = timezone(timedelta(hours=3))
 
 # Bump when the computation changes: closed sprints get recomputed once.
-METRICS_VERSION = 31
+METRICS_VERSION = 32
 FINAL_AFTER = timedelta(days=1)  # a closed sprint is recounted for a day, then frozen
 
 _REPORT_BUCKETS = (
@@ -360,6 +360,7 @@ class SprintMetricsCollector:
                 full_end=full_end, covered_end=covered_end,
                 hours_per_day_by_login=self._hours_by_login,
                 dor_full_since=self._dor_full_since,
+                mr_stale_days=self._mr_stale_days,
             )
             unplanned = [asdict(i) for i in items]
 
