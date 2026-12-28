@@ -613,3 +613,27 @@ def test_fresh_base_takes_the_lowest_quarter_once_it_has_full_quarters() -> None
         assert fm.Baseline(rows, rows[-1]).value("alert_tasks_open") == 4.7
     finally:
         fm.process_row, fm.pipeline_row = orig, orig_p
+
+
+async def test_open_sprint_after_its_last_day_keeps_duty_and_noisy(session_factory, monkeypatch) -> None:
+    from datetime import UTC, datetime, timedelta
+    from types import SimpleNamespace
+
+    from virtual_dev.application.services import duty_metrics
+    from virtual_dev.application.services.sprint_metrics_collector import SprintMetricsCollector
+
+    monkeypatch.setattr(duty_metrics, "alert_stats", lambda *a, **k: {})
+    monkeypatch.setattr(duty_metrics, "noisy_alerts", lambda *a, **k: [{"alert": "x"}])
+    col = SprintMetricsCollector(client=object(), session_factory=session_factory, board_id=1, name_regex=".",
+                                 duty_channels=("data-mining-alerts",))
+    col._mm = SimpleNamespace(base_url="m", team="t")
+    start = datetime(2026, 12, 14, tzinfo=UTC)
+    end = datetime(2026, 12, 28, tzinfo=UTC)
+    col._chat = {"bot_ids": set(), "usernames": {}, "schedule": SimpleNamespace(shifts=[]), "team_ids": set(),
+                 "channels": {"data-mining-alerts": {}}, "loaded_since": {"data-mining-alerts": start},
+                 "unavailable": [], "duty_now": {"login": ""}}
+    now = end + timedelta(hours=5)  # Monday after the last day, the sprint is not closed yet
+    running = col._chat_metrics(start, end, now, active=True)
+    assert running["duty_now"] == {"login": ""} and running["alerts"]["noisy"] == [{"alert": "x"}]
+    closed = col._chat_metrics(start, end, now, active=False)
+    assert "duty_now" not in closed and "noisy" not in closed["alerts"]

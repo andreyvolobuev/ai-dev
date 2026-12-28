@@ -503,7 +503,7 @@ class SprintMetricsCollector:
             at_punt = now if active else (_parse_jira_datetime(sprint_raw.get("completeDate")) or end_dt)
             out["punted"] = punted_by_status(metrics.issues, details, at=at_punt, jira_url=self._jira_url)
             out["flow"] = flow_times(metrics.issues, details, start=start_dt, end=end_dt, now=now)
-            out.update(self._chat_metrics(start_dt, end_dt, now))
+            out.update(self._chat_metrics(start_dt, end_dt, now, active=active))
             if active:
                 prev_seen = ((self._prev_process.get(sprint.id) or {}).get("requests_queue") or {}).get("taken_seen")
                 queue = await self._requests_queue(prev_seen or self._latest_seen())
@@ -690,7 +690,7 @@ class SprintMetricsCollector:
             now = datetime.now(UTC)
             start_dt = datetime(window[0].year, window[0].month, window[0].day, tzinfo=_MSK)
             end_dt = datetime(window[1].year, window[1].month, window[1].day, tzinfo=_MSK) + timedelta(days=1)
-            fresh = self._chat_metrics(start_dt, end_dt, now)
+            fresh = self._chat_metrics(start_dt, end_dt, now, active=True)
             sid = int(active[0]["id"])
             async with session_scope(self._session_factory) as session:
                 cur = await session.get(SprintMetricsRow, sid)
@@ -815,7 +815,10 @@ class SprintMetricsCollector:
             "usernames": {uid: u.get("username", "") for uid, u in users.items()},
         }
 
-    def _chat_metrics(self, start: datetime, end: datetime, now: datetime) -> dict[str, Any]:
+    def _chat_metrics(self, start: datetime, end: datetime, now: datetime,
+                      active: bool = False) -> dict[str, Any]:
+        """``active``: the sprint is still open in Jira, even after its last day (the window from
+        Monday midnight to the close): the duty and noisy alerts belong to it, not to a closed one."""
         c = self._chat
         if not c:
             return {}
@@ -847,9 +850,9 @@ class SprintMetricsCollector:
                 if start <= at < end:
                     shifts[login] = shifts.get(login, 0) + 1
             out["alerts"]["shifts"] = shifts
-            if end >= now and c.get("duty_now") is not None:
+            if active and c.get("duty_now") is not None:
                 out["duty_now"] = c["duty_now"]
-            if end >= now:  # the running sprint: noisy alerts of the last 7 days
+            if active:  # the running sprint: noisy alerts of the last 7 days
                 open_tasks = {str(i.get("key")) for i in self._alert_raw
                               if not (i.get("fields") or {}).get("resolutiondate")}
                 out["alerts"]["noisy"] = duty_metrics.noisy_alerts(
